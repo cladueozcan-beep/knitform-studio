@@ -1,8 +1,10 @@
 import {
   AgentResponse,
   AgentRole,
+  BatchExportReport,
   GhostSizeEntry,
   KnitProject,
+  M1plusDetectResult,
   OllamaStatus,
   ProjectEvalResponse,
   RaglanModuleDef,
@@ -42,6 +44,44 @@ export async function listTemplates(): Promise<TemplateMeta[]> {
 export async function listRaglanModules(): Promise<RaglanModuleDef[]> {
   if (isTauri()) return tauriInvoke<RaglanModuleDef[]>("cmd_list_raglan_modules");
   return httpJson<RaglanModuleDef[]>("/api/raglan-modules");
+}
+
+export async function detectM1plusDir(): Promise<M1plusDetectResult> {
+  if (isTauri()) return tauriInvoke<M1plusDetectResult>("cmd_detect_m1plus_dir");
+  return httpJson<M1plusDetectResult>("/api/stoll/detect");
+}
+
+export async function pickExportFolder(defaultDir?: string): Promise<string | null> {
+  if (isTauri()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: defaultDir,
+      title: "Stoll .shp Kayıt Klasörü Seçin",
+    });
+    return typeof selected === "string" ? selected : null;
+  }
+  const entered = window.prompt("Stoll .shp kayıt klasör yolu:", defaultDir ?? "KnitForm_SHP");
+  return entered && entered.trim() ? entered.trim() : null;
+}
+
+export async function batchExportShp(
+  project: KnitProject,
+  targetDir: string,
+  allSizes: boolean
+): Promise<BatchExportReport> {
+  if (isTauri()) {
+    return tauriInvoke<BatchExportReport>("cmd_batch_export_shp", {
+      project,
+      targetDir,
+      allSizes,
+    });
+  }
+  return httpJson<BatchExportReport>("/api/export/shp-batch", {
+    method: "POST",
+    body: JSON.stringify({ project, target_dir: targetDir, all_sizes: allSizes }),
+  });
 }
 
 export async function loadTemplate(templateId: string): Promise<ProjectEvalResponse> {
@@ -94,12 +134,18 @@ export async function runAgent(params: {
   });
 }
 
-export async function exportShpFile(project: KnitProject, pieceId: string): Promise<string> {
+export async function exportShpFile(
+  project: KnitProject,
+  pieceId: string,
+  defaultDir?: string
+): Promise<string> {
   if (isTauri()) {
     const { save } = await import("@tauri-apps/plugin-dialog");
     const defaultName = `${project.name}_${pieceId}_${project.active_size}.shp`;
+    const sep = defaultDir?.includes("\\") ? "\\" : "/";
+    const defaultPath = defaultDir ? `${defaultDir.replace(/[\\/]+$/, "")}${sep}${defaultName}` : defaultName;
     const filePath = await save({
-      defaultPath: defaultName,
+      defaultPath,
       filters: [{ name: "Stoll Kalıp Dosyası", extensions: ["shp", "shv"] }],
     });
     if (!filePath) return "İptal edildi";

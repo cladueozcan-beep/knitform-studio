@@ -3,6 +3,7 @@ pub mod model;
 pub mod ollama;
 pub mod raglan_catalog;
 pub mod shp_io;
+pub mod stoll_paths;
 pub mod templates;
 
 #[cfg(test)]
@@ -16,6 +17,7 @@ mod tests {
     use super::shp_io::{
         export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
     };
+    use super::stoll_paths::{batch_export_project_shp, detect_m1plus_form_dir};
     use super::templates::create_template_project;
 
     #[test]
@@ -147,5 +149,31 @@ mod tests {
             project,
         });
         assert!(resp_cost.reply.contains("gramajı"));
+    }
+
+    #[test]
+    fn test_batch_export_all_pieces_and_sizes() {
+        let det = detect_m1plus_form_dir();
+        assert!(!det.default_export_dir.is_empty());
+
+        let project = create_template_project("ff_raglan");
+        let tmp_dir = std::env::temp_dir().join("knitform_batch_test_shp");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+
+        // 1. Active size only (4 pieces)
+        let rep1 = batch_export_project_shp(&project, &tmp_dir, false).unwrap();
+        assert_eq!(rep1.total_files, 4);
+        for f in &rep1.files {
+            let bytes = std::fs::read(&f.full_path).unwrap();
+            assert_eq!(&bytes[0..8], &[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]);
+            let parsed = import_shp_bytes(&bytes).unwrap();
+            assert_eq!(parsed.piece.name, f.piece_name);
+        }
+
+        // 2. All sizes (4 pieces x 4 sizes = 16 .shp files)
+        let rep_all = batch_export_project_shp(&project, &tmp_dir, true).unwrap();
+        assert_eq!(rep_all.total_files, 16);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

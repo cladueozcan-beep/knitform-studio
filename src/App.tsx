@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
   Download,
   FileCode2,
   FlipHorizontal2,
+  FolderCheck,
   FolderOpen,
   Grid2x2,
   Hand,
@@ -23,9 +25,11 @@ import {
   ActiveTool,
   AgentResponse,
   AgentRole,
+  BatchExportReport,
   GhostSizeEntry,
   KnitMode,
   KnitProject,
+  M1plusDetectResult,
   OllamaStatus,
   ProductionEstimate,
   QaIssue,
@@ -36,7 +40,9 @@ import {
   TemplateMeta,
 } from "./types/knit";
 import {
+  batchExportShp,
   checkOllamaStatus,
+  detectM1plusDir,
   exportCsvFile,
   exportDxfFile,
   exportShpFile,
@@ -45,6 +51,7 @@ import {
   listRaglanModules,
   listTemplates,
   loadTemplate,
+  pickExportFolder,
   recalculateProject,
   runAgent,
 } from "./lib/api";
@@ -91,6 +98,11 @@ export default function App() {
   const [lastAgentReply, setLastAgentReply] = useState<AgentResponse | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  const [m1plusDetect, setM1plusDetect] = useState<M1plusDetectResult | null>(null);
+  const [exportDir, setExportDir] = useState<string>("");
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [lastBatchReport, setLastBatchReport] = useState<BatchExportReport | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -98,13 +110,19 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3400);
   }, []);
 
-  // Initial load: templates, M1plus raglan modules, default FF project, and Ollama probe
+  // Initial load: templates, M1plus raglan modules, M1plus Form folder detection, default FF project, and Ollama probe
   useEffect(() => {
     listTemplates()
       .then(setTemplates)
       .catch(() => {});
     listRaglanModules()
       .then(setRaglanModules)
+      .catch(() => {});
+    detectM1plusDir()
+      .then((det) => {
+        setM1plusDetect(det);
+        setExportDir(det.default_export_dir);
+      })
       .catch(() => {});
     loadTemplate("ff_raglan")
       .then((res) => {
@@ -379,10 +397,32 @@ export default function App() {
   const handleExportShp = async () => {
     if (!project || !selectedPieceId) return;
     try {
-      const msg = await exportShpFile(project, selectedPieceId);
+      const msg = await exportShpFile(project, selectedPieceId, exportDir || undefined);
       showToast(msg);
     } catch (e: unknown) {
       showToast(`.shp aktarım hatası: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
+  const handlePickFolder = async () => {
+    const picked = await pickExportFolder(exportDir || m1plusDetect?.default_export_dir);
+    if (picked) {
+      setExportDir(picked);
+      showToast(`Kayıt klasörü ayarlandı: ${picked}`);
+    }
+  };
+
+  const handleBatchExportShp = async (allSizes: boolean) => {
+    if (!project) return;
+    const target = exportDir || m1plusDetect?.default_export_dir || "KnitForm_SHP";
+    try {
+      const report = await batchExportShp(project, target, allSizes);
+      setLastBatchReport(report);
+      showToast(
+        `${report.total_files} adet .shp kaydedildi → ${report.target_dir}`
+      );
+    } catch (e: unknown) {
+      showToast(`Toplu .shp hatası: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
@@ -616,13 +656,108 @@ export default function App() {
             <FolderOpen className="w-3.5 h-3.5 text-slate-500" /> Aç
           </button>
 
-          <button
-            onClick={handleExportShp}
-            title="Stoll M1plus .shp (OLE2 CFB v3) Olarak Kaydet"
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-2xs cursor-pointer transition"
-          >
-            <Download className="w-3.5 h-3.5" /> .shp
-          </button>
+          <div className="relative flex items-center">
+            <button
+              onClick={handleExportShp}
+              title="Aktif Parçayı Stoll M1plus .shp (OLE2 CFB v3) Olarak Kaydet"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-l bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold shadow-2xs cursor-pointer transition"
+            >
+              <Download className="w-3.5 h-3.5" /> .shp
+            </button>
+            <button
+              onClick={() => setShowExportMenu((v) => !v)}
+              title="M1plus Klasörü & Toplu .shp Kaydet"
+              className="px-1.5 py-1 rounded-r bg-blue-700 hover:bg-blue-800 text-white border-l border-blue-500 cursor-pointer transition"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+            </button>
+
+            {showExportMenu && (
+              <div className="absolute right-0 top-9 z-50 w-72 bg-white border border-[#CBD5E1] rounded-lg shadow-xl p-2.5 space-y-2 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-700 flex items-center gap-1">
+                    <FolderCheck className="w-3.5 h-3.5 text-blue-600" />
+                    Stoll .shp Kayıt Klasörü
+                  </span>
+                  {m1plusDetect?.found ? (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold">
+                      M1plus {m1plusDetect.version}
+                    </span>
+                  ) : (
+                    <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9.5px] font-semibold">
+                      Özel Klasör
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 bg-[#F7F8FA] border border-slate-200 rounded px-2 py-1">
+                  <span
+                    className="flex-1 font-mono text-[10px] text-slate-700 truncate"
+                    title={exportDir}
+                  >
+                    {exportDir || "KnitForm_SHP"}
+                  </span>
+                  <button
+                    onClick={handlePickFolder}
+                    className="px-1.5 py-0.5 rounded bg-white border border-slate-300 hover:border-blue-500 text-[10px] font-semibold text-slate-700 cursor-pointer flex-none"
+                  >
+                    Değiştir
+                  </button>
+                </div>
+
+                <div className="space-y-1 pt-0.5">
+                  <button
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      handleExportShp();
+                    }}
+                    className="w-full py-1.5 px-2 rounded bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-400 text-left font-semibold text-slate-800 cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Aktif Parçayı Kaydet (.shp)</span>
+                    <span className="font-mono text-[10px] text-blue-700">
+                      {selectedPiece?.name}
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      handleBatchExportShp(false);
+                    }}
+                    className="w-full py-1.5 px-2 rounded bg-blue-600 hover:bg-blue-700 text-white text-left font-bold cursor-pointer flex items-center justify-between shadow-2xs"
+                  >
+                    <span>Tüm Parçaları Toplu Kaydet</span>
+                    <span className="font-mono text-[10px] bg-blue-500 px-1.5 py-0.5 rounded">
+                      {project.pieces.filter((p) => p.visible).length} .shp ({project.active_size})
+                    </span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      handleBatchExportShp(true);
+                    }}
+                    className="w-full py-1.5 px-2 rounded bg-orange-50 hover:bg-orange-100 border border-orange-300 text-orange-900 text-left font-bold cursor-pointer flex items-center justify-between"
+                  >
+                    <span>Tüm Bedenler Toplu Kaydet</span>
+                    <span className="font-mono text-[10px] text-orange-700">
+                      {project.pieces.filter((p) => p.visible).length * project.sizes.length} .shp
+                    </span>
+                  </button>
+                </div>
+
+                {lastBatchReport && (
+                  <div className="pt-1.5 border-t border-slate-200 text-[10px] text-emerald-800 bg-emerald-50/70 rounded p-1.5">
+                    <div className="font-bold">
+                      ✓ {lastBatchReport.total_files} dosya kaydedildi (
+                      {(lastBatchReport.total_bytes / 1024).toFixed(1)} KB)
+                    </div>
+                    <div className="font-mono text-[9.5px] text-emerald-700 truncate">
+                      {lastBatchReport.target_dir}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <button
             onClick={() =>

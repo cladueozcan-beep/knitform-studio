@@ -214,3 +214,27 @@ export type ActiveTool =
   | "bind_off"
   | "zoom"
   | "pan";
+
+export interface M1plusDetectResult {
+  found: boolean;
+  version: string | null;
+  m1plus_root: string | null;
+  form_dir: string | null;
+  default_export_dir: string;
+}
+
+export interface ExportedFileInfo {
+  filename: string;
+  full_path: string;
+  piece_name: string;
+  size: string;
+  size_bytes: number;
+}
+
+export interface BatchExportReport {
+  target_dir: string;
+  files: ExportedFileInfo[];
+  total_files: number;
+  total_bytes: number;
+}
+

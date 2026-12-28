@@ -10,6 +10,7 @@ use stoll_core::raglan_catalog::list_m1plus_raglan_modules;
 use stoll_core::shp_io::{
     export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
 };
+use stoll_core::stoll_paths::{batch_export_project_shp, detect_m1plus_form_dir};
 use stoll_core::templates::{create_template_project, list_templates};
 use tiny_http::{Header, Method, Response, Server, StatusCode};
 
@@ -17,6 +18,14 @@ use tiny_http::{Header, Method, Response, Server, StatusCode};
 struct ExportPieceReq {
     project: KnitProject,
     piece_id: String,
+}
+
+#[derive(Deserialize)]
+struct BatchExportReq {
+    project: KnitProject,
+    target_dir: String,
+    #[serde(default)]
+    all_sizes: bool,
 }
 
 #[derive(Deserialize)]
@@ -69,6 +78,9 @@ fn main() {
             }
             (&Method::Get, "/api/raglan-modules") => {
                 json_response(200, serde_json::to_string(&list_m1plus_raglan_modules()).unwrap())
+            }
+            (&Method::Get, "/api/stoll/detect") => {
+                json_response(200, serde_json::to_string(&detect_m1plus_form_dir()).unwrap())
             }
             (&Method::Get, u) if u.starts_with("/api/template/") => {
                 let id = u.trim_start_matches("/api/template/");
@@ -168,6 +180,15 @@ fn main() {
                             json_response(404, json!({"error": "Parça bulunamadı"}).to_string())
                         }
                     }
+                    Err(e) => json_response(400, json!({"error": e.to_string()}).to_string()),
+                }
+            }
+            (&Method::Post, "/api/export/shp-batch") => {
+                match serde_json::from_str::<BatchExportReq>(&body_str) {
+                    Ok(req) => match batch_export_project_shp(&req.project, &req.target_dir, req.all_sizes) {
+                        Ok(report) => json_response(200, serde_json::to_string(&report).unwrap()),
+                        Err(e) => json_response(500, json!({"error": e.to_string()}).to_string()),
+                    },
                     Err(e) => json_response(400, json!({"error": e.to_string()}).to_string()),
                 }
             }

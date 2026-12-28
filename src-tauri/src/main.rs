@@ -11,6 +11,9 @@ use stoll_core::raglan_catalog::{list_m1plus_raglan_modules, RaglanModuleDef};
 use stoll_core::shp_io::{
     export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
 };
+use stoll_core::stoll_paths::{
+    batch_export_project_shp, detect_m1plus_form_dir, BatchExportReport, M1plusDetectResult,
+};
 use stoll_core::templates::{create_template_project, list_templates, TemplateMeta};
 
 #[derive(Serialize)]
@@ -149,6 +152,20 @@ fn cmd_export_dxf(project: KnitProject) -> String {
 }
 
 #[tauri::command]
+fn cmd_detect_m1plus_dir() -> M1plusDetectResult {
+    detect_m1plus_form_dir()
+}
+
+#[tauri::command]
+fn cmd_batch_export_shp(
+    project: KnitProject,
+    target_dir: String,
+    all_sizes: bool,
+) -> Result<BatchExportReport, String> {
+    batch_export_project_shp(&project, &target_dir, all_sizes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn cmd_ollama_status(base_url: Option<String>) -> OllamaStatus {
     check_ollama_status(base_url.as_deref())
 }
@@ -173,6 +190,8 @@ fn main() {
             cmd_import_shp_base64,
             cmd_export_csv,
             cmd_export_dxf,
+            cmd_detect_m1plus_dir,
+            cmd_batch_export_shp,
             cmd_ollama_status,
             cmd_run_agent
         ])
