@@ -176,4 +176,123 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn test_stoll_m1plus_strict_contour_and_bitmap() {
+        use std::io::{Cursor, Read};
+
+        for tpl in ["ff_crewneck", "ff_raglan", "ff_vneck", "kw_raglan"] {
+            let project = create_template_project(tpl);
+            for piece in &project.pieces {
+                let shp_bytes = export_piece_to_shp_bytes(&project, piece).unwrap();
+                let mut comp = cfb::CompoundFile::open(Cursor::new(&shp_bytes)).unwrap();
+
+                // 1. Verify /Form stream UTF-16LE without BOM & strict Stoll M1plus SHX 0.36 schema
+                let mut form_raw = Vec::new();
+                comp.open_stream("/Form").unwrap().read_to_end(&mut form_raw).unwrap();
+                assert!(
+                    !(form_raw.len() >= 2 && form_raw[0] == 0xFF && form_raw[1] == 0xFE),
+                    "Stoll M1plus /Form stream must not have UTF-16LE BOM"
+                );
+                let form_text = super::shp_io::decode_utf16le(&form_raw).unwrap();
+
+                assert!(form_text.starts_with("[Form] = 0\r\n"), "Must start with [Form] = 0");
+                assert!(form_text.contains("Version = M1 SHX-Version 0.36\r\n"));
+                assert!(form_text.contains("EingabeFormat = Raster\r\n"));
+                assert!(form_text.contains("EingabeDisplayFormat = mm\r\n"));
+                assert!(form_text.contains("FormAnfangType = 2\r\n"));
+                assert!(form_text.contains("Gespiegelt = 1\r\n"));
+                assert!(form_text.contains("AbstandYBezugslinie = 1\r\n"));
+                assert!(
+                    !form_text.contains("[LinienRechts]"),
+                    "Mirrored element must not emit [LinienRechts]"
+                );
+                assert!(form_text.contains("ParamGuidId = {"));
+                assert!(form_text.contains("GroupStart = nein\r\n"));
+
+                // Verify Element 1 contour closure (sum NadelZahl == 0, total Reihen > 0) and monotonic TagIDs
+                let mut cur_el = 0i32;
+                let mut in_kante = false;
+                let mut el1_sum_x = 0i32;
+                let mut el1_sum_y = 0i32;
+                let mut el2_sum_x = 0i32;
+                let mut el2_has_lines = false;
+                let mut max_tag = 0i32;
+                let mut last_linien_tag = 0i32;
+
+                for raw_line in form_text.lines() {
+                    let line = raw_line.trim();
+                    if let Some(rest) = line.strip_prefix("[Element] = ") {
+                        cur_el = rest.parse().unwrap_or(0);
+                        in_kante = false;
+                    } else if line.starts_with("[Kante] = ") {
+                        in_kante = true;
+                        if cur_el == 2 {
+                            el2_has_lines = true;
+                        }
+                    } else if line.starts_with('[') {
+                        in_kante = false;
+                    } else if let Some((k, v)) = line.split_once('=') {
+                        let key = k.trim();
+                        let val = v.trim();
+                        if key == "LastLinienTagId" {
+                            last_linien_tag = val.parse().unwrap_or(0);
+                        } else if key == "TagID" {
+                            let tid: i32 = val.parse().unwrap_or(0);
+                            assert!(tid > max_tag, "TagID must be strictly monotonic: {tid} <= {max_tag}");
+                            max_tag = tid;
+                        } else if in_kante && key == "NadelZahl" {
+                            let n: i32 = val.parse().unwrap_or(0);
+                            if cur_el == 1 {
+                                el1_sum_x += n;
+                            } else if cur_el == 2 {
+                                el2_sum_x += n;
+                            }
+                        } else if in_kante && key == "Reihen" && cur_el == 1 {
+                            el1_sum_y += val.parse::<i32>().unwrap_or(0);
+                        }
+                    }
+                }
+
+                assert_eq!(
+                    el1_sum_x, 0,
+                    "Element 1 contour must close back to center axis x=0 for {tpl}/{}",
+                    piece.name
+                );
+                assert!(
+                    el1_sum_y > 0,
+                    "Element 1 must have positive row height for {tpl}/{}",
+                    piece.name
+                );
+                if el2_has_lines {
+                    assert_eq!(
+                        el2_sum_x, 0,
+                        "Element 2 neckline contour must close back to x=0 for {tpl}/{}",
+                        piece.name
+                    );
+                }
+                assert_eq!(
+                    last_linien_tag, max_tag,
+                    "LastLinienTagId must match max TagID"
+                );
+
+                // 2. Verify /MusterBitmap is Stoll raw BGRX [u32 w][u32 h=202][w*h*4] (NOT Windows BM header)
+                let mut bmp = Vec::new();
+                comp.open_stream("/MusterBitmap")
+                    .unwrap()
+                    .read_to_end(&mut bmp)
+                    .unwrap();
+                assert!(bmp.len() > 8);
+                assert_ne!(&bmp[0..2], b"BM", "/MusterBitmap must be raw Stoll BGRX, not BMP");
+                let bw = u32::from_le_bytes([bmp[0], bmp[1], bmp[2], bmp[3]]);
+                let bh = u32::from_le_bytes([bmp[4], bmp[5], bmp[6], bmp[7]]);
+                assert_eq!(bh, 202, "Stoll /MusterBitmap height should be 202");
+                assert_eq!(
+                    bmp.len(),
+                    8 + (bw * bh * 4) as usize,
+                    "/MusterBitmap byte length must equal 8 + w*h*4"
+                );
+            }
+        }
+    }
 }

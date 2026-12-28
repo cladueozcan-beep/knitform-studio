@@ -41,60 +41,543 @@ fn push_kv(out: &mut String, key: &str, val: &str) {
     out.push_str(CRLF);
 }
 
-/// Serialize a `ShapePiece` into a Stoll M1plus `SHX-Version 0.36` INI-like `Form` text stream.
-/// Compatible with Stoll M1plus VecFormEditor / CREATE PLUS `.shp` format (UTF-16LE inside OLE2 CFB v3).
-pub fn serialize_piece_to_form_text(project: &KnitProject, piece: &ShapePiece) -> String {
-    let mut out = String::with_capacity(16 * 1024);
-    let max_width_cm = piece.base_width_cm
-        + piece
-            .edges
-            .iter()
-            .map(|e| e.dx_cm * if piece.symmetric { 2.0 } else { 1.0 })
-            .fold(0.0_f64, |acc, d| acc.max(acc + d));
-    let total_height_cm = piece.rib_height_cm + piece.edges.iter().map(|e| e.dy_cm).sum::<f64>();
-
-    // [Form] = 1 header
-    out.push_str("[Form] = 1");
+#[allow(clippy::too_many_arguments)]
+fn write_kante_header(
+    out: &mut String,
+    index: i32,
+    tag_id: i32,
+    width_mm: f64,
+    height_mm: f64,
+    stitches: i32,
+    rows: u32,
+    comment: &str,
+    function: LineFunction,
+    step_x: i32,
+    step_y: i32,
+    step_factor: i32,
+    rest_x: i32,
+    rest_y: i32,
+    kurven_form: i32,
+    default_narrowing: bool,
+    default_widening: i32,
+) {
+    out.push_str(&format!("[Kante] = {}", index));
     out.push_str(CRLF);
-    push_kv(&mut out, "Name", &piece.name);
-    push_kv(&mut out, "TagId", &new_stoll_guid());
-    push_kv(&mut out, "Version", "M1 SHX-Version 0.36");
+    push_kv(out, "GuidId", &new_stoll_guid());
+    push_kv(out, "ParamGuidId", &new_stoll_guid());
+    push_kv(out, "TagID", &tag_id.to_string());
+    push_kv(out, "Breite", &fmt_f2(width_mm));
+    push_kv(out, "Höhe", &fmt_f2(height_mm));
+    push_kv(out, "NadelZahl", &stitches.to_string());
+    push_kv(out, "Reihen", &rows.to_string());
+    push_kv(out, "Gruppe", "0");
+    if !comment.is_empty() {
+        push_kv(out, "Kommentar", comment);
+    }
+    push_kv(out, "Funktion", &function.to_stoll_id().to_string());
     push_kv(
-        &mut out,
+        out,
+        "UserSetFunction",
+        if function == LineFunction::None { "0" } else { "1" },
+    );
+    push_kv(out, "StufungX", &step_x.to_string());
+    push_kv(out, "StufungY", &step_y.to_string());
+    push_kv(out, "StufungFaktor", &step_factor.to_string());
+    push_kv(out, "RestX", &rest_x.to_string());
+    push_kv(out, "RestY", &rest_y.to_string());
+    push_kv(out, "IsHandKnittingSuppressFirstY", "0");
+    push_kv(out, "MitAbketteln", "0");
+    push_kv(out, "GoreKnitting", "0");
+    push_kv(out, "GoreDataNumberOfRowsAdditional", "0");
+    push_kv(out, "GoreDataNumberOfRowsInGore", "0");
+    push_kv(out, "GoreDataAlignNumberOfRows", "0");
+    push_kv(out, "IsImitatedNeckProcessing", "0");
+    push_kv(out, "GksLineState", "0");
+    push_kv(out, "KurvenForm", &kurven_form.to_string());
+    push_kv(out, "ML-NP_Vorne", "0");
+    push_kv(out, "ML-NP_Hinten", "0");
+    push_kv(out, "ZweiteFestigkeit", "0");
+    push_kv(out, "ML-NPZ_Vorne", "0");
+    push_kv(out, "ML-NPZ_Hinten", "0");
+    push_kv(out, "ML-NP_Vorne_Index", "0");
+    push_kv(out, "ML-NP_Hinten_Index", "0");
+    push_kv(out, "ML-Breite", "0");
+    push_kv(out, "LastLine", "0");
+    push_kv(out, "ChangeAttrib", "0");
+    push_kv(out, "DefaultUsed", "0");
+    push_kv(out, "GroupStart", "nein");
+    push_kv(
+        out,
+        "DefaultMindern",
+        if default_narrowing { "ja" } else { "nein" },
+    );
+    push_kv(out, "DefaultZunehmen", &default_widening.to_string());
+    push_kv(out, "DefaultHoehe", "0");
+    push_kv(out, "StartbezugElement", "1");
+    push_kv(out, "BorderFilling", "0");
+    push_kv(out, "FillColor", "255");
+    push_kv(out, "BorderOptionInside", "1");
+    push_kv(out, "BorderOptionColor", "255");
+}
+
+/// Serialize a `ShapePiece` into a 1:1 Stoll M1plus `SHX-Version 0.36` `Form` text stream.
+///
+/// Key Stoll `VecFormEditor` / `formaccess.dll` invariants enforced here:
+/// 1. `[Form] = 0`, `EingabeFormat = Raster`, `EingabeDisplayFormat = mm`, `FormAnfangType = 2`.
+/// 2. `[Element] = 1` (`ArtTagId = 1`, `Gespiegelt = 1`, `AbstandYBezugslinie = 1`) emits ONLY `[LinienLinks]`.
+/// 3. `[Kante] = 1` is the horizontal BaseLine (`Funktion = 8`, `NadelZahl = -half_base`, `Reihen = 0`).
+/// 4. Left-contour sign convention: outward/widening is NEGATIVE `NadelZahl`, inward/narrowing is POSITIVE `NadelZahl`.
+/// 5. Final `[Kante]` closes the contour horizontally back to the center axis `x = 0` (`Reihen = 0`, `DefaultZunehmen = 1`).
+/// 6. Strictly monotonic `TagID`s across all `[Kante]` & `[KurvenLinie]` with `LastLinienTagId >= max(TagID)`.
+pub fn serialize_piece_to_form_text(project: &KnitProject, piece: &ShapePiece) -> String {
+    let mut body = String::with_capacity(16 * 1024);
+    let mut tag_counter: i32 = 0;
+    let mut next_tag = || -> i32 {
+        tag_counter += 1;
+        tag_counter
+    };
+
+    let density_x_per_mm = (project.body_density.stitches_per_10cm / project.body_density.base_mm.max(1.0)).max(0.01);
+    let density_y_per_mm = (project.body_density.rows_per_10cm / project.body_density.base_mm.max(1.0)).max(0.01);
+
+    let half_base_st = ((piece.base_stitches as i32) / 2).max(4);
+    let half_base_mm = (half_base_st as f64) / density_x_per_mm;
+
+    // Build [Element] = 1 (Ana Kesim / BasicShape)
+    body.push_str("[Element] = 1");
+    body.push_str(CRLF);
+    push_kv(&mut body, "Name", &piece.name);
+    push_kv(&mut body, "GuidId", &new_stoll_guid());
+    push_kv(&mut body, "ElementTagId", "1");
+    push_kv(&mut body, "ArtTagId", "1");
+    push_kv(&mut body, "Versteckt", if piece.visible { "0" } else { "1" });
+    push_kv(&mut body, "Template", "0");
+    push_kv(&mut body, "Gespiegelt", "1");
+    push_kv(&mut body, "SpiegelVersatz", "0");
+    push_kv(&mut body, "AnfangsBreite", "500.00");
+    push_kv(&mut body, "AbstandXmm", "0.00");
+    push_kv(&mut body, "AbstandXmmBasis", "0.00");
+    push_kv(&mut body, "AbstandYmm", "0.00");
+    push_kv(&mut body, "AbstandXMaschen", "0.00");
+    push_kv(&mut body, "AbstandXMaschenBasis", "0.00");
+    push_kv(&mut body, "AbstandYMaschen", "0.00");
+    push_kv(&mut body, "AbstandYBezugslinie", "1");
+    push_kv(&mut body, "AbstandHaelften", "0");
+    push_kv(&mut body, "AbstandXMarkMm", "0.00");
+    push_kv(&mut body, "AbstandXMarkMaschen", "0.00");
+    push_kv(&mut body, "AbstandYMarkMm", "0.00");
+    push_kv(&mut body, "AbstandYMarkMaschen", "0.00");
+    push_kv(&mut body, "Z-Order", "0");
+
+    body.push_str("[LinienLinks]");
+    body.push_str(CRLF);
+
+    let mut line_idx = 1i32;
+    let mut cur_x_st: i32 = 0;
+
+    // 1. Base horizontal line from center (0) outward to left hem (-half_base_st)
+    {
+        let tid = next_tag();
+        write_kante_header(
+            &mut body,
+            line_idx,
+            tid,
+            -half_base_mm,
+            0.0,
+            -half_base_st,
+            0,
+            "Baslangic",
+            LineFunction::BaseLine,
+            -half_base_st,
+            0,
+            1,
+            0,
+            0,
+            0,
+            false,
+            0,
+        );
+        cur_x_st -= half_base_st;
+        line_idx += 1;
+    }
+
+    // 2. Rib start vertical segment (if rib_rows > 0)
+    if piece.rib_rows > 0 {
+        let tid = next_tag();
+        let rib_mm = (piece.rib_rows as f64) / density_y_per_mm;
+        write_kante_header(
+            &mut body,
+            line_idx,
+            tid,
+            0.0,
+            rib_mm,
+            0,
+            piece.rib_rows,
+            "Lastik",
+            LineFunction::None,
+            0,
+            piece.rib_rows as i32,
+            1,
+            0,
+            0,
+            0,
+            false,
+            0,
+        );
+        line_idx += 1;
+    }
+
+    // 3. Upward shaping edges (Stoll left-side sign: narrowing is +X toward center, widening is -X outward)
+    for edge in &piece.edges {
+        // Clamp inward movement so left contour never crosses past center axis x = 0
+        let raw_stoll_dx = -edge.stitches;
+        let stoll_dx = if cur_x_st + raw_stoll_dx > -2 {
+            (-2 - cur_x_st).max(0)
+        } else {
+            raw_stoll_dx
+        };
+        let stoll_w_mm = (stoll_dx as f64) / density_x_per_mm;
+        let stoll_h_mm = (edge.rows as f64) / density_y_per_mm;
+
+        let has_multi_curve = edge.steps.len() > 1 && stoll_dx != 0 && edge.rows > 0;
+        let kurven_form = if has_multi_curve { 1 } else { 0 };
+        let stoll_curve_fn_id = match edge.curve_type {
+            CurveType::Straight => 1,
+            CurveType::JCurve | CurveType::ReverseJ => 3,
+            CurveType::SCurve => 4,
+            CurveType::DoubleRaglan | CurveType::TickTock => 5,
+        };
+
+        // Compute clean single-line StufungX/Y/Faktor/RestX/RestY guaranteeing exact closure and non-negative RestY
+        let (sx, sy, sf, rx, ry) = if stoll_dx == 0 {
+            (0, edge.rows as i32, 1, 0, 0)
+        } else if edge.rows == 0 {
+            (stoll_dx, 0, 1, 0, 0)
+        } else if let Some(first) = edge.steps.first() {
+            let sign = if stoll_dx < 0 { -1 } else { 1 };
+            let step_x = sign * first.delta_stitches.abs().max(1);
+            let step_y = first.rows.max(1) as i32;
+            let f_x = stoll_dx.abs() / step_x.abs();
+            let f_y = (edge.rows as i32) / step_y;
+            let factor = f_x.min(f_y);
+            if factor >= 1 {
+                let rem_x = stoll_dx - step_x * factor;
+                let rem_y = (edge.rows as i32) - step_y * factor;
+                (step_x, step_y, factor, rem_x, rem_y)
+            } else {
+                (stoll_dx, edge.rows as i32, 1, 0, 0)
+            }
+        } else {
+            (stoll_dx, edge.rows as i32, 1, 0, 0)
+        };
+
+        let tid = next_tag();
+        write_kante_header(
+            &mut body,
+            line_idx,
+            tid,
+            stoll_w_mm,
+            stoll_h_mm,
+            stoll_dx,
+            edge.rows,
+            &edge.name,
+            edge.function,
+            sx,
+            sy,
+            sf,
+            rx,
+            ry,
+            kurven_form,
+            false,
+            0,
+        );
+
+        // Emit [Kurve] + [KurvenLinie] steps when curved/multi-step (exact closure in Stoll left-side coords)
+        if has_multi_curve {
+            body.push_str("[Kurve]");
+            body.push_str(CRLF);
+            push_kv(&mut body, "Funktion", &stoll_curve_fn_id.to_string());
+
+            let mut acc_x = 0i32;
+            let mut acc_y = 0i32;
+            let total_steps = edge.steps.len();
+            for (sidx, st) in edge.steps.iter().enumerate() {
+                let ctid = next_tag();
+                let mut step_w = -st.delta_stitches; // flip to Stoll left-side sign
+                let mut step_h = st.rows as i32;
+                let mut factor = st.repeat.max(1) as i32;
+
+                // Ensure exact closure on the final curve step after clamping
+                if sidx + 1 == total_steps {
+                    let rem_x = stoll_dx - acc_x;
+                    let rem_y = (edge.rows as i32) - acc_y;
+                    if factor > 1 && (rem_x % factor != 0 || rem_y % factor != 0) {
+                        factor = 1;
+                    }
+                    step_w = rem_x / factor;
+                    step_h = rem_y / factor;
+                }
+                acc_x += step_w * factor;
+                acc_y += step_h * factor;
+
+                body.push_str(&format!("[KurvenLinie] = {}", sidx + 1));
+                body.push_str(CRLF);
+                push_kv(&mut body, "TagID", &ctid.to_string());
+                push_kv(&mut body, "GruppenFaktor", "1");
+                push_kv(&mut body, "GruppenTagId", "0");
+                push_kv(&mut body, "StufungBreite", &step_w.to_string());
+                push_kv(&mut body, "StufungHoehe", &step_h.to_string());
+                push_kv(&mut body, "Faktor", &factor.to_string());
+                push_kv(&mut body, "IsHandKnittingSuppressFirstY", "0");
+                push_kv(
+                    &mut body,
+                    "MindernBreite",
+                    &edge
+                        .raglan_module
+                        .as_ref()
+                        .map(|r| r.width_needles)
+                        .unwrap_or(0)
+                        .to_string(),
+                );
+                push_kv(&mut body, "ZunehmenBreite", "0");
+                push_kv(&mut body, "AusblendenBreite", "0");
+            }
+        }
+
+        // Emit real Stoll M1plus [Mindern] + [ModuleArt] (SHX 0.36 compliant) when a raglan module is assigned
+        if let Some(ref rm) = edge.raglan_module {
+            body.push_str("[Mindern]");
+            body.push_str(CRLF);
+            push_kv(&mut body, "FuerAlleStrickarten", "0");
+            push_kv(&mut body, "SofortAusfuehren", &rm.execute_mode.to_string());
+            push_kv(&mut body, "AnzahlMaschen", &rm.step_stitches.to_string());
+            push_kv(
+                &mut body,
+                "ModulFarbeVerwenden",
+                if rm.use_module_color { "ja" } else { "nein" },
+            );
+            body.push_str(&format!("[ModuleArt] = {}", rm.structure_id));
+            body.push_str(CRLF);
+            push_kv(&mut body, "ID", &rm.stoll_guid);
+            push_kv(&mut body, "Breite", &rm.width_needles.to_string());
+            push_kv(&mut body, "AbkettelGrenze", "0");
+            push_kv(&mut body, "MinderPosition", &rm.position.to_string());
+            push_kv(&mut body, "FairIsleStatus", &rm.fair_isle_status.to_string());
+            push_kv(&mut body, "FillGuid", "{00000000-0000-0000-0000-000000000000}");
+            push_kv(
+                &mut body,
+                "BorderOptGuid",
+                "{00000000-0000-0000-0000-000000000000}",
+            );
+            push_kv(&mut body, "BorderWidthLeft", "0");
+            push_kv(&mut body, "BorderWidthRight", "0");
+            push_kv(&mut body, "BorderWidthUp", "0");
+            push_kv(&mut body, "BorderWidthDown", "0");
+        }
+
+        cur_x_st += stoll_dx;
+        line_idx += 1;
+    }
+
+    // 4. Mandatory closing top horizontal line back to center axis x = 0 (cur_x_st + close_dx == 0)
+    if cur_x_st != 0 {
+        let close_dx = -cur_x_st;
+        let close_mm = (close_dx as f64) / density_x_per_mm;
+        let tid = next_tag();
+        write_kante_header(
+            &mut body,
+            line_idx,
+            tid,
+            close_mm,
+            0.0,
+            close_dx,
+            0,
+            "Bitis",
+            LineFunction::None,
+            close_dx,
+            0,
+            1,
+            0,
+            0,
+            0,
+            false,
+            1,
+        );
+    }
+
+    let total_el1_rows = piece_total_rows(piece);
+
+    // Optional [Element] = 2 for Neckline cutout (ArtTagId = 2) aligned flush with top of Element 1
+    if piece.neckline_width_cm > 1.0 && piece.neckline_depth_cm > 0.5 && total_el1_rows > 6 {
+        let neck_half_st = ((piece.neckline_width_cm / 2.0)
+            * (project.body_density.stitches_per_10cm / 10.0))
+            .round()
+            .max(4.0) as i32;
+        let neck_d_rows_raw = (piece.neckline_depth_cm
+            * (project.body_density.rows_per_10cm / 10.0))
+            .round()
+            .max(2.0) as u32;
+        let neck_d_rows_even = if neck_d_rows_raw % 2 == 1 {
+            neck_d_rows_raw + 1
+        } else {
+            neck_d_rows_raw
+        };
+        let neck_d_rows = neck_d_rows_even.min(total_el1_rows.saturating_sub(4)).max(2);
+        let y_bottom_rows = total_el1_rows.saturating_sub(neck_d_rows);
+        let y_bottom_mm = (y_bottom_rows as f64) / density_y_per_mm;
+
+        let neck_base_st = (neck_half_st / 3).max(2);
+        let neck_slope_st = (neck_half_st - neck_base_st).max(1);
+        let neck_base_mm = (neck_base_st as f64) / density_x_per_mm;
+        let neck_slope_mm = (neck_slope_st as f64) / density_x_per_mm;
+        let neck_d_mm = (neck_d_rows as f64) / density_y_per_mm;
+
+        let (nsx, nsy, nsf, nrx, nry) = {
+            let max_f = neck_slope_st.min((neck_d_rows as i32) / 2);
+            if max_f >= 1 {
+                let rx = -neck_slope_st - (-1 * max_f);
+                let ry = (neck_d_rows as i32) - (2 * max_f);
+                (-1, 2, max_f, rx, ry)
+            } else {
+                (-neck_slope_st, neck_d_rows as i32, 1, 0, 0)
+            }
+        };
+
+        body.push_str("[Element] = 2");
+        body.push_str(CRLF);
+        push_kv(&mut body, "Name", "Yaka Kesimi");
+        push_kv(&mut body, "GuidId", &new_stoll_guid());
+        push_kv(&mut body, "ElementTagId", "2");
+        push_kv(&mut body, "ArtTagId", "2");
+        push_kv(&mut body, "Versteckt", "0");
+        push_kv(&mut body, "Template", "0");
+        push_kv(&mut body, "Gespiegelt", "1");
+        push_kv(&mut body, "SpiegelVersatz", "0");
+        push_kv(&mut body, "AnfangsBreite", "500.00");
+        push_kv(&mut body, "AbstandXmm", "0.00");
+        push_kv(&mut body, "AbstandXmmBasis", "0.00");
+        push_kv(&mut body, "AbstandYmm", &fmt_f2(y_bottom_mm));
+        push_kv(&mut body, "AbstandXMaschen", "0.00");
+        push_kv(&mut body, "AbstandXMaschenBasis", "0.00");
+        push_kv(&mut body, "AbstandYMaschen", &fmt_f2(y_bottom_rows as f64));
+        push_kv(&mut body, "AbstandYBezugslinie", "2");
+        push_kv(&mut body, "AbstandHaelften", "0");
+        push_kv(&mut body, "AbstandXMarkMm", "0.00");
+        push_kv(&mut body, "AbstandXMarkMaschen", "0.00");
+        push_kv(&mut body, "AbstandYMarkMm", "0.00");
+        push_kv(&mut body, "AbstandYMarkMaschen", "0.00");
+        push_kv(&mut body, "Z-Order", "1");
+
+        body.push_str("[LinienLinks]");
+        body.push_str(CRLF);
+
+        let nt1 = next_tag();
+        write_kante_header(
+            &mut body,
+            1,
+            nt1,
+            -neck_base_mm,
+            0.0,
+            -neck_base_st,
+            0,
+            "Yaka Taban",
+            LineFunction::BindOff,
+            -neck_base_st,
+            0,
+            1,
+            0,
+            0,
+            0,
+            false,
+            0,
+        );
+        let nt2 = next_tag();
+        write_kante_header(
+            &mut body,
+            2,
+            nt2,
+            -neck_slope_mm,
+            neck_d_mm,
+            -neck_slope_st,
+            neck_d_rows,
+            &piece.neckline_style,
+            LineFunction::Narrowing,
+            nsx,
+            nsy,
+            nsf,
+            nrx,
+            nry,
+            0,
+            false,
+            0,
+        );
+        let nt3 = next_tag();
+        let neck_close_st = neck_base_st + neck_slope_st;
+        write_kante_header(
+            &mut body,
+            3,
+            nt3,
+            (neck_close_st as f64) / density_x_per_mm,
+            0.0,
+            neck_close_st,
+            0,
+            "Yaka Bitis",
+            LineFunction::None,
+            neck_close_st,
+            0,
+            1,
+            0,
+            0,
+            0,
+            false,
+            1,
+        );
+    }
+
+    // Build [Form] = 0 header with exact LastLinienTagId
+    let mut header = String::with_capacity(1024);
+
+    header.push_str("[Form] = 0");
+    header.push_str(CRLF);
+    push_kv(&mut header, "Name", &piece.name);
+    push_kv(&mut header, "TagId", &new_stoll_guid());
+    push_kv(&mut header, "Version", "M1 SHX-Version 0.36");
+    push_kv(
+        &mut header,
         "SchnittArt",
         &piece.cut_type.to_stoll_id().to_string(),
     );
-    push_kv(&mut out, "ErstellDatum", "1735400000");
+    push_kv(&mut header, "ErstellDatum", "1735400000");
     push_kv(
-        &mut out,
+        &mut header,
         "Kommentar",
         &format!("KnitForm Studio | {} | {}", project.name, project.active_size),
     );
-    push_kv(&mut out, "SchreibSchutz", "0");
-    push_kv(&mut out, "Standard", "0");
-    push_kv(&mut out, "EingabeFormat", "Raster");
-    push_kv(&mut out, "EingabeDisplayFormat", "Maschen");
-    push_kv(&mut out, "HandstrickMethode", "0");
-    push_kv(&mut out, "FormAnfangType", "0");
+    push_kv(&mut header, "SchreibSchutz", "0");
+    push_kv(&mut header, "Standard", "0");
+    push_kv(&mut header, "EingabeFormat", "Raster");
+    push_kv(&mut header, "EingabeDisplayFormat", "mm");
+    push_kv(&mut header, "HandstrickMethode", "0");
+    push_kv(&mut header, "FormAnfangType", "2");
     push_kv(
-        &mut out,
+        &mut header,
         "MaschenDichteAuf",
         &fmt_f2(project.body_density.base_mm),
     );
-    push_kv(&mut out, "Breite", &fmt_f2(max_width_cm * 10.0));
-    push_kv(&mut out, "Höhe", &fmt_f2(total_height_cm * 10.0));
+    push_kv(&mut header, "Breite", "0.00");
+    push_kv(&mut header, "Höhe", "0.00");
     push_kv(
-        &mut out,
+        &mut header,
         "MaschenDichteX",
         &fmt_f2(project.body_density.stitches_per_10cm),
     );
     push_kv(
-        &mut out,
+        &mut header,
         "MaschenDichteY",
         &fmt_f2(project.body_density.rows_per_10cm),
     );
     push_kv(
-        &mut out,
+        &mut header,
         "KawAlleNadeln",
         if project.mode == KnitMode::KnitAndWear {
             "1"
@@ -102,183 +585,15 @@ pub fn serialize_piece_to_form_text(project: &KnitProject, piece: &ShapePiece) -
             "0"
         },
     );
-    push_kv(&mut out, "IsFromGks", "1");
-    push_kv(&mut out, "AnzExterneLokaleModule", "0");
-    push_kv(&mut out, "Feinheit", &project.machine.gauge_e.to_string());
+    push_kv(&mut header, "IsFromGks", "0");
+    push_kv(&mut header, "GksXmlFileSchema", "0.00");
+    push_kv(&mut header, "AnzExterneLokaleModule", "0");
+    push_kv(&mut header, "Feinheit", &project.machine.gauge_e.to_string());
+    push_kv(&mut header, "LastLinienTagId", &tag_counter.to_string());
+    push_kv(&mut header, "LastPunkteTagId", "0");
 
-    let line_count = (if piece.rib_rows > 0 { 1 } else { 0 }) + piece.edges.len();
-    push_kv(&mut out, "LastLinienTagId", &(line_count as i32 + 10).to_string());
-
-    // [Element] = 1 (BasicShape / Ana Kesim)
-    out.push_str("[Element] = 1");
-    out.push_str(CRLF);
-    push_kv(&mut out, "Name", &piece.name);
-    push_kv(&mut out, "GuidId", &new_stoll_guid());
-    push_kv(&mut out, "ElementTagId", "1");
-    push_kv(&mut out, "ArtTagId", "1");
-    push_kv(&mut out, "Versteckt", if piece.visible { "0" } else { "1" });
-    push_kv(&mut out, "Template", "0");
-    push_kv(&mut out, "Gespiegelt", if piece.symmetric { "1" } else { "0" });
-    push_kv(&mut out, "SpiegelVersatz", "0");
-    push_kv(
-        &mut out,
-        "AnfangsBreite",
-        &fmt_f2(piece.base_stitches as f64),
-    );
-    push_kv(&mut out, "AbstandXmm", "0.00");
-    push_kv(&mut out, "AbstandXmmBasis", "0.00");
-    push_kv(&mut out, "AbstandYmm", "0.00");
-    push_kv(&mut out, "AbstandXMaschen", "0.00");
-    push_kv(&mut out, "AbstandXMaschenBasis", "0.00");
-    push_kv(&mut out, "AbstandYMaschen", "0.00");
-    push_kv(&mut out, "AbstandYBezugslinie", "0");
-    push_kv(&mut out, "AbstandHaelften", "0");
-    push_kv(&mut out, "Z-Order", "0");
-
-    // Emit left lines ([LinienLinks]) and mirrored right lines ([LinienRechts])
-    let write_side = |out: &mut String, side_header: &str, tag_offset: i32| {
-        out.push_str(side_header);
-        out.push_str(CRLF);
-        let mut idx = 1i32;
-
-        if piece.rib_rows > 0 {
-            out.push_str(&format!("[Kante] = {}", idx));
-            out.push_str(CRLF);
-            push_kv(out, "GuidId", &new_stoll_guid());
-            push_kv(out, "TagID", &(tag_offset + idx).to_string());
-            push_kv(out, "Breite", "0.00");
-            push_kv(out, "Höhe", &fmt_f2(piece.rib_height_cm * 10.0));
-            push_kv(out, "NadelZahl", "0");
-            push_kv(out, "Reihen", &piece.rib_rows.to_string());
-            push_kv(out, "Gruppe", "0");
-            push_kv(out, "Kommentar", "Lastik");
-            push_kv(out, "Funktion", &LineFunction::BaseLine.to_stoll_id().to_string());
-            push_kv(out, "UserSetFunction", "1");
-            push_kv(out, "StufungX", "0");
-            push_kv(out, "StufungY", &piece.rib_rows.to_string());
-            push_kv(out, "StufungFaktor", "1");
-            push_kv(out, "RestX", "0");
-            push_kv(out, "RestY", "0");
-            push_kv(out, "KurvenForm", "0");
-            idx += 1;
-        }
-
-        for edge in &piece.edges {
-            out.push_str(&format!("[Kante] = {}", idx));
-            out.push_str(CRLF);
-            push_kv(out, "GuidId", &new_stoll_guid());
-            push_kv(out, "TagID", &(tag_offset + idx).to_string());
-            push_kv(out, "Breite", &fmt_f2(edge.dx_cm * 10.0));
-            push_kv(out, "Höhe", &fmt_f2(edge.dy_cm * 10.0));
-            push_kv(out, "NadelZahl", &edge.stitches.to_string());
-            push_kv(out, "Reihen", &edge.rows.to_string());
-            push_kv(out, "Gruppe", "0");
-            push_kv(out, "Kommentar", &edge.name);
-            push_kv(out, "Funktion", &edge.function.to_stoll_id().to_string());
-            push_kv(out, "UserSetFunction", "1");
-
-            let (sx, sy, sf) = if let Some(first_step) = edge.steps.first() {
-                (
-                    first_step.delta_stitches.abs(),
-                    first_step.rows as i32,
-                    first_step.repeat as i32,
-                )
-            } else {
-                (0, edge.rows as i32, 1)
-            };
-            push_kv(out, "StufungX", &sx.to_string());
-            push_kv(out, "StufungY", &sy.to_string());
-            push_kv(out, "StufungFaktor", &sf.to_string());
-            push_kv(out, "RestX", "0");
-            push_kv(out, "RestY", "0");
-            push_kv(
-                out,
-                "KurvenForm",
-                &edge.curve_type.to_stoll_kurven_form().to_string(),
-            );
-
-            // Emit real Stoll M1plus [Mindern] + [ModuleArt] (SHX 0.36 compliant) when a raglan module is assigned
-            if let Some(ref rm) = edge.raglan_module {
-                push_kv(out, "DefaultMindern", "Nein");
-                out.push_str("[Mindern]");
-                out.push_str(CRLF);
-                push_kv(out, "FuerAlleStrickarten", "0");
-                push_kv(out, "SofortAusfuehren", &rm.execute_mode.to_string());
-                push_kv(out, "AnzahlMaschen", &rm.step_stitches.to_string());
-                push_kv(
-                    out,
-                    "ModulFarbeVerwenden",
-                    if rm.use_module_color { "Ja" } else { "Nein" },
-                );
-                out.push_str(&format!("[ModuleArt] = {}", rm.structure_id));
-                out.push_str(CRLF);
-                push_kv(out, "ID", &rm.stoll_guid);
-                push_kv(out, "Breite", &rm.width_needles.to_string());
-                push_kv(out, "AbkettelGrenze", "0");
-                push_kv(out, "MinderPosition", &rm.position.to_string());
-                push_kv(out, "FairIsleStatus", &rm.fair_isle_status.to_string());
-                push_kv(out, "FillGuid", "{00000000-0000-0000-0000-000000000000}");
-                push_kv(out, "BorderOptGuid", "{00000000-0000-0000-0000-000000000000}");
-                push_kv(out, "BorderWidthLeft", "0");
-                push_kv(out, "BorderWidthRight", "0");
-                push_kv(out, "BorderWidthUp", "0");
-                push_kv(out, "BorderWidthDown", "0");
-            }
-
-            idx += 1;
-        }
-    };
-
-    write_side(&mut out, "[LinienLinks]", 100);
-    write_side(&mut out, "[LinienRechts]", 200);
-
-    // Optional [Element] = 2 for Neckline cutout (ArtTagId = 2)
-    if piece.neckline_width_cm > 0.5 && piece.neckline_depth_cm > 0.5 {
-        let neck_w_st =
-            ((piece.neckline_width_cm / 2.0) * (project.body_density.stitches_per_10cm / 10.0))
-                .round() as i32;
-        let neck_d_rows =
-            (piece.neckline_depth_cm * (project.body_density.rows_per_10cm / 10.0)).round() as u32;
-        let neck_d_rows = if neck_d_rows % 2 == 1 {
-            neck_d_rows + 1
-        } else {
-            neck_d_rows.max(2)
-        };
-        let total_r = piece_total_rows(piece);
-        let y_offset = total_r.saturating_sub(neck_d_rows);
-
-        out.push_str("[Element] = 2");
-        out.push_str(CRLF);
-        push_kv(&mut out, "Name", "Yaka Kesimi");
-        push_kv(&mut out, "GuidId", &new_stoll_guid());
-        push_kv(&mut out, "ElementTagId", "2");
-        push_kv(&mut out, "ArtTagId", "2");
-        push_kv(&mut out, "Versteckt", "0");
-        push_kv(&mut out, "Template", "0");
-        push_kv(&mut out, "Gespiegelt", "1");
-        push_kv(&mut out, "SpiegelVersatz", "0");
-        push_kv(&mut out, "AnfangsBreite", &fmt_f2((neck_w_st * 2) as f64));
-        push_kv(&mut out, "AbstandYMaschen", &fmt_f2(y_offset as f64));
-        out.push_str("[LinienLinks]");
-        out.push_str(CRLF);
-        out.push_str("[Kante] = 1");
-        out.push_str(CRLF);
-        push_kv(&mut out, "GuidId", &new_stoll_guid());
-        push_kv(&mut out, "TagID", "301");
-        push_kv(&mut out, "Breite", &fmt_f2((piece.neckline_width_cm / 2.0) * 10.0));
-        push_kv(&mut out, "Höhe", &fmt_f2(piece.neckline_depth_cm * 10.0));
-        push_kv(&mut out, "NadelZahl", &neck_w_st.to_string());
-        push_kv(&mut out, "Reihen", &neck_d_rows.to_string());
-        push_kv(&mut out, "Kommentar", &piece.neckline_style);
-        push_kv(
-            &mut out,
-            "Funktion",
-            &LineFunction::Narrowing.to_stoll_id().to_string(),
-        );
-        push_kv(&mut out, "KurvenForm", "1");
-    }
-
-    out
+    header.push_str(&body);
+    header
 }
 
 /// Encode text as UTF-16LE without BOM (Stoll M1plus default).
@@ -307,43 +622,54 @@ pub fn decode_utf16le(bytes: &[u8]) -> Result<String, ShpError> {
     String::from_utf16(&units).map_err(|e| ShpError::Parse(format!("UTF-16LE çözme hatası: {e}")))
 }
 
-/// Render a minimal valid 64x64 24-bit Windows BMP silhouette thumbnail for Stoll `/MusterBitmap`.
-fn render_preview_bmp(piece: &ShapePiece) -> Vec<u8> {
-    let w: u32 = 64;
-    let h: u32 = 64;
-    let row_stride = ((w * 3 + 3) / 4) * 4;
-    let pixel_size = row_stride * h;
-    let file_size = 54 + pixel_size;
-
-    let mut bmp = Vec::with_capacity(file_size as usize);
-    // BITMAPFILEHEADER (14 bytes)
-    bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&file_size.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&54u32.to_le_bytes());
-    // BITMAPINFOHEADER (40 bytes)
-    bmp.extend_from_slice(&40u32.to_le_bytes());
-    bmp.extend_from_slice(&(w as i32).to_le_bytes());
-    bmp.extend_from_slice(&(h as i32).to_le_bytes());
-    bmp.extend_from_slice(&1u16.to_le_bytes());
-    bmp.extend_from_slice(&24u16.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&pixel_size.to_le_bytes());
-    bmp.extend_from_slice(&2835i32.to_le_bytes());
-    bmp.extend_from_slice(&2835i32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-
+/// Render Stoll's exact `/MusterBitmap` stream format:
+/// `[u32 width][u32 height=202][w * h * 4 bottom-up BGRX]`
+/// matching M1plus preview palette (slate blue `#78A0C8` bg, lime green `#11FF7C` contour, white center axis).
+fn render_stoll_muster_bitmap(piece: &ShapePiece) -> Vec<u8> {
+    let height: u32 = 202;
     let total_r = piece_total_rows(piece).max(1) as f64;
     let max_n = piece_max_needles(piece).max(1) as f64;
+    let aspect = (max_n / total_r).clamp(0.45, 1.35);
+    let width: u32 = ((height as f64 * aspect).round() as u32).clamp(64, 240);
 
-    // Build simple width profile across y in [0, h)
-    for py in 0..h {
-        let mut row_bytes = vec![0xFFu8; row_stride as usize];
-        let y_ratio = (py as f64) / (h as f64);
-        let cur_r = y_ratio * total_r;
+    let bg: [u8; 4] = [200, 160, 120, 0]; // #78A0C8 BGRX
+    let green: [u8; 4] = [124, 255, 17, 0]; // #11FF7C BGRX
+    let white: [u8; 4] = [255, 255, 255, 0];
 
-        // Interpolate half-width at cur_r
+    let mut buf = Vec::with_capacity(8 + (width * height * 4) as usize);
+    buf.extend_from_slice(&width.to_le_bytes());
+    buf.extend_from_slice(&height.to_le_bytes());
+
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    for p in pixels.chunks_exact_mut(4) {
+        p.copy_from_slice(&bg);
+    }
+
+    let mut set_px = |x: i32, y: i32, col: [u8; 4]| {
+        if x >= 0 && y >= 0 && (x as u32) < width && (y as u32) < height {
+            let off = ((y as u32 * width + x as u32) * 4) as usize;
+            pixels[off..off + 4].copy_from_slice(&col);
+        }
+    };
+
+    let pad = 10i32;
+    let avail_h = (height as i32 - 2 * pad).max(10) as f64;
+    let avail_w = (width as i32 - 2 * pad).max(10) as f64;
+    let cx = (width / 2) as i32;
+
+    // Draw center dashed white axis
+    for py in pad..(height as i32 - pad) {
+        if (py / 4) % 2 == 0 {
+            set_px(cx, py, white);
+        }
+    }
+
+    // Sample contour width per pixel row (bottom-up: y=pad is hem, y=height-pad is top)
+    let mut prev_hw: Option<i32> = None;
+    for py in pad..=(height as i32 - pad) {
+        let frac = ((py - pad) as f64) / avail_h;
+        let cur_r = frac * total_r;
+
         let mut w_at_r = piece.base_stitches as f64;
         let mut acc_r = piece.rib_rows as f64;
         if cur_r > acc_r {
@@ -351,8 +677,8 @@ fn render_preview_bmp(piece: &ShapePiece) -> Vec<u8> {
             for edge in &piece.edges {
                 let er = edge.rows as f64;
                 if cur_r <= acc_r + er && er > 0.0 {
-                    let frac = (cur_r - acc_r) / er;
-                    w_at_r += (edge.stitches as f64) * mult * frac;
+                    let f = (cur_r - acc_r) / er;
+                    w_at_r += (edge.stitches as f64) * mult * f;
                     break;
                 } else {
                     w_at_r += (edge.stitches as f64) * mult;
@@ -360,25 +686,30 @@ fn render_preview_bmp(piece: &ShapePiece) -> Vec<u8> {
                 }
             }
         }
-        let half_px = ((w_at_r / max_n) * (w as f64 * 0.42)).clamp(2.0, 28.0) as i32;
-        let cx = (w / 2) as i32;
-        for px in (cx - half_px).max(0)..=(cx + half_px).min(w as i32 - 1) {
-            let off = (px as usize) * 3;
-            if py < 6 {
-                // Rib tint (light coral BGR)
-                row_bytes[off] = 0xD0;
-                row_bytes[off + 1] = 0xDD;
-                row_bytes[off + 2] = 0xFA;
-            } else {
-                // Cobalt tint (BGR)
-                row_bytes[off] = 0xEB;
-                row_bytes[off + 1] = 0x63;
-                row_bytes[off + 2] = 0x25;
+        let hw = ((w_at_r / max_n) * (avail_w * 0.48)).round().max(2.0) as i32;
+
+        if py == pad || py == height as i32 - pad {
+            // Horizontal bottom/top closing edge
+            for x in (cx - hw)..=(cx + hw) {
+                set_px(x, py, green);
+            }
+        } else {
+            // Left and right contour pixels (2px thick for visibility)
+            let p_hw = prev_hw.unwrap_or(hw);
+            let lo = hw.min(p_hw);
+            let hi = hw.max(p_hw);
+            for h_step in lo..=hi {
+                set_px(cx - h_step, py, green);
+                set_px(cx - h_step + 1, py, green);
+                set_px(cx + h_step, py, green);
+                set_px(cx + h_step - 1, py, green);
             }
         }
-        bmp.extend_from_slice(&row_bytes);
+        prev_hw = Some(hw);
     }
-    bmp
+
+    buf.extend_from_slice(&pixels);
+    buf
 }
 
 /// Package a `ShapePiece` into a real Stoll M1plus `.shp` OLE2 CFB v3 binary file.
@@ -388,11 +719,11 @@ pub fn export_piece_to_shp_bytes(
 ) -> Result<Vec<u8>, ShpError> {
     let form_text = serialize_piece_to_form_text(project, piece);
     let form_bytes = encode_utf16le(&form_text);
-    let bmp_bytes = render_preview_bmp(piece);
+    let bmp_bytes = render_stoll_muster_bitmap(piece);
 
     let cursor = Cursor::new(Vec::new());
-    let mut comp =
-        cfb::CompoundFile::create_with_version(cfb::Version::V3, cursor).map_err(|e| ShpError::Ole(e.to_string()))?;
+    let mut comp = cfb::CompoundFile::create_with_version(cfb::Version::V3, cursor)
+        .map_err(|e| ShpError::Ole(e.to_string()))?;
 
     {
         let mut s = comp
@@ -419,7 +750,7 @@ pub struct ImportedShpResult {
     pub mode: KnitMode,
 }
 
-/// Parse a Stoll `.shp` / `.shv` OLE2 Compound File from raw bytes.
+/// Parse a Stoll `.shp` / `.shv` OLE2 Compound File from raw bytes (handles real Stoll M1plus files!).
 pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
     let cursor = Cursor::new(bytes);
     let mut comp =
@@ -440,7 +771,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
     let mut cut_type = ShapeCutType::Standard;
     let mut mode = KnitMode::FullyFashioned;
     let mut symmetric = true;
-    let mut base_stitches = 200.0_f64;
+    let mut base_stitches_from_line1: Option<u32> = None;
 
     let mut current_section = String::new();
     let mut current_element_art = 1i32;
@@ -454,6 +785,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
         i32,
         u32,
         LineFunction,
+        i32,
         i32,
         Option<RaglanAssignment>,
     )> = None;
@@ -471,21 +803,43 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                            u32,
                            LineFunction,
                            i32,
+                           i32,
                            Option<RaglanAssignment>,
                        )>,
                        edges: &mut Vec<ShapeEdge>,
+                       base_st_opt: &mut Option<u32>,
                        rib_h: &mut f64,
                        elem_art: i32,
                        neck_w: &mut f64,
                        neck_d: &mut f64,
                        dens: &GaugeDensity| {
-        if let Some((cname, w_mm, h_mm, st, rows, func, kform, mut raglan_mod)) = kante_opt.take() {
+        if let Some((cname, w_mm, h_mm, st, rows, func, kform, def_wid, mut raglan_mod)) =
+            kante_opt.take()
+        {
             if elem_art == 2 {
-                *neck_w = (w_mm / 10.0) * 2.0;
-                *neck_d = h_mm / 10.0;
+                if rows == 0 && st > 0 {
+                    // Closing top line of neckline gives half-width in stitches
+                    let half_cm = (st as f64) / (dens.stitches_per_10cm / 10.0).max(0.1);
+                    *neck_w = (half_cm * 2.0 * 10.0).round() / 10.0;
+                } else if rows > 0 {
+                    *neck_d = ((h_mm / 10.0) * 10.0).round() / 10.0;
+                }
                 return;
             }
-            if func == LineFunction::BaseLine || cname.to_lowercase().contains("lastik") {
+            if elem_art != 1 {
+                return;
+            }
+            // Line 1 BaseLine (Reihen == 0, NadelZahl < 0): defines half-base width!
+            if rows == 0 && (func == LineFunction::BaseLine || (base_st_opt.is_none() && st < 0)) {
+                *base_st_opt = Some((st.unsigned_abs() * 2).max(10));
+                return;
+            }
+            // Top closing horizontal line (Reihen == 0, NadelZahl > 0, DefaultZunehmen == 1 or "Bitis"): skip as contour closure
+            if rows == 0 && (def_wid == 1 || cname.eq_ignore_ascii_case("bitis")) {
+                return;
+            }
+            // Vertical rib start line
+            if st == 0 && cname.to_lowercase().contains("lastik") && *rib_h == 0.0 {
                 *rib_h = if h_mm > 0.0 {
                     h_mm / 10.0
                 } else {
@@ -501,10 +855,12 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                     rm.module_name = "Özel M1plus Modülü".into();
                 }
             }
+            // Convert Stoll left-side sign back to KnitForm model sign (narrowing < 0, widening > 0)
+            let model_stitches = -st;
             let dx_cm = if w_mm.abs() > 0.01 {
-                w_mm / 10.0
+                -w_mm / 10.0
             } else {
-                (st as f64) / (dens.stitches_per_10cm / 10.0).max(0.1)
+                (model_stitches as f64) / (dens.stitches_per_10cm / 10.0).max(0.1)
             };
             let dy_cm = if h_mm > 0.01 {
                 h_mm / 10.0
@@ -512,8 +868,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 (rows as f64) / (dens.rows_per_10cm / 10.0).max(0.1)
             };
             let curve_type = match kform {
-                1 => CurveType::JCurve,
-                2 => CurveType::ReverseJ,
+                1 | 2 => CurveType::JCurve,
                 3 => CurveType::SCurve,
                 _ => CurveType::Straight,
             };
@@ -528,7 +883,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 },
                 dx_cm: (dx_cm * 100.0).round() / 100.0,
                 dy_cm: (dy_cm * 100.0).round() / 100.0,
-                stitches: st,
+                stitches: model_stitches,
                 rows,
                 curve_type,
                 curve_intensity: 0.45,
@@ -547,13 +902,12 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
             continue;
         }
         if line.starts_with('[') {
-            // Child sections of [Kante] do NOT flush active_kante
             if line.starts_with("[Mindern]") {
                 in_mindern = true;
                 in_mindern_mod = false;
                 if let Some(ref mut k) = active_kante {
-                    if k.7.is_none() {
-                        k.7 = Some(RaglanAssignment {
+                    if k.8.is_none() {
+                        k.8 = Some(RaglanAssignment {
                             module_id: "custom_m1".into(),
                             stoll_guid: "{00000000-0000-0000-0000-000000000000}".into(),
                             module_name: String::new(),
@@ -575,7 +929,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 if let Some((_, rhs)) = line.split_once('=') {
                     if let Ok(sid) = rhs.trim().parse::<i32>() {
                         if let Some(ref mut k) = active_kante {
-                            if let Some(ref mut rm) = k.7 {
+                            if let Some(ref mut rm) = k.8 {
                                 rm.structure_id = sid;
                             }
                         }
@@ -588,6 +942,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 || line.starts_with("[Zunehmen]")
                 || line.starts_with("[Abketteln]")
                 || line.starts_with("[Kurve]")
+                || line.starts_with("[KurvenLinie]")
                 || line.starts_with("[ModuleArt]")
             {
                 in_mindern = false;
@@ -601,6 +956,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
             flush_kante(
                 &mut active_kante,
                 &mut edges,
+                &mut base_stitches_from_line1,
                 &mut rib_height_cm,
                 current_element_art,
                 &mut neckline_width_cm,
@@ -616,7 +972,17 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
             {
                 in_left_lines = false;
             } else if line.starts_with("[Kante]") && in_left_lines {
-                active_kante = Some((String::new(), 0.0, 0.0, 0, 0, LineFunction::None, 0, None));
+                active_kante = Some((
+                    String::new(),
+                    0.0,
+                    0.0,
+                    0,
+                    0,
+                    LineFunction::None,
+                    0,
+                    0,
+                    None,
+                ));
             }
             continue;
         }
@@ -671,16 +1037,11 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                     "Gespiegelt" if current_element_art == 1 => {
                         symmetric = val == "1" || val.eq_ignore_ascii_case("ja");
                     }
-                    "AnfangsBreite" if current_element_art == 1 => {
-                        if let Ok(v) = val.parse::<f64>() {
-                            base_stitches = v;
-                        }
-                    }
                     _ => {}
                 }
             } else if in_mindern_mod {
                 if let Some(ref mut kante) = active_kante {
-                    if let Some(ref mut rm) = kante.7 {
+                    if let Some(ref mut rm) = kante.8 {
                         match key {
                             "ID" => rm.stoll_guid = val.to_string(),
                             "Breite" => {
@@ -704,7 +1065,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 }
             } else if in_mindern {
                 if let Some(ref mut kante) = active_kante {
-                    if let Some(ref mut rm) = kante.7 {
+                    if let Some(ref mut rm) = kante.8 {
                         match key {
                             "SofortAusfuehren" => {
                                 if let Ok(v) = val.parse::<i32>() {
@@ -757,6 +1118,11 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                                 kante.6 = v;
                             }
                         }
+                        "DefaultZunehmen" => {
+                            if let Ok(v) = val.parse::<i32>() {
+                                kante.7 = v;
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -767,6 +1133,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
     flush_kante(
         &mut active_kante,
         &mut edges,
+        &mut base_stitches_from_line1,
         &mut rib_height_cm,
         current_element_art,
         &mut neckline_width_cm,
@@ -774,8 +1141,12 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
         &density,
     );
 
-    let base_width_cm =
-        ((base_stitches / (density.stitches_per_10cm / 10.0).max(0.1)) * 100.0).round() / 100.0;
+    let base_stitches = base_stitches_from_line1.unwrap_or(200);
+    let base_width_cm = (((base_stitches as f64)
+        / (density.stitches_per_10cm / 10.0).max(0.1))
+        * 100.0)
+        .round()
+        / 100.0;
     let role = match cut_type {
         ShapeCutType::KwBodyBack => PieceRole::Back,
         ShapeCutType::KwSleeves => PieceRole::SleeveLeft,
@@ -796,7 +1167,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
         visible: true,
         symmetric,
         base_width_cm: base_width_cm.max(10.0),
-        base_stitches: base_stitches.round() as u32,
+        base_stitches,
         rib_type: if rib_height_cm > 0.0 {
             RibType::Rib1x1
         } else {
@@ -824,7 +1195,8 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
 
 /// Export a piece's Stoll step table as UTF-8 CSV (directly importable into Excel or Stoll sheets).
 pub fn export_piece_to_csv(piece: &ShapePiece) -> String {
-    let mut csv = String::from("Cizgi,Bolge,Adim_Tekrar,May_Degisim,Sira,Kapama,Fonksiyon,En_cm,Boy_cm\n");
+    let mut csv =
+        String::from("Cizgi,Bolge,Adim_Tekrar,May_Degisim,Sira,Kapama,Fonksiyon,En_cm,Boy_cm\n");
     if piece.rib_rows > 0 {
         csv.push_str(&format!(
             "0,Lastik,1,0,{},0,Baslangic,0.00,{:.2}\n",
@@ -865,7 +1237,6 @@ pub fn export_project_to_dxf(project: &KnitProject) -> String {
         let mut cur_x = half_base;
         let mut cur_y = 0.0;
 
-        // Right contour going up
         pts.push((cx + cur_x, cur_y));
         cur_y += piece.rib_height_cm * 10.0;
         pts.push((cx + cur_x, cur_y));
@@ -874,7 +1245,6 @@ pub fn export_project_to_dxf(project: &KnitProject) -> String {
             cur_y += edge.dy_cm * 10.0;
             pts.push((cx + cur_x, cur_y));
         }
-        // Left contour mirrored going down
         let mut left_pts: Vec<(f64, f64)> = pts.iter().map(|(x, y)| (2.0 * cx - x, *y)).collect();
         left_pts.reverse();
         pts.extend(left_pts);
