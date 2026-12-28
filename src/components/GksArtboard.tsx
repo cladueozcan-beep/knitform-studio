@@ -22,6 +22,7 @@ interface GksArtboardProps {
   onZoomChange: (z: number) => void;
   onSelectPiece: (pieceId: string) => void;
   onSelectEdge: (pieceId: string, edgeId: string) => void;
+  onOpenRaglanPicker: (pieceId: string, edgeId: string) => void;
   onQuickEditDimension: (
     pieceId: string,
     target: "base_width" | "rib_height" | "edge_dy" | "edge_dx" | "neck_width",
@@ -246,6 +247,7 @@ export const GksArtboard: React.FC<GksArtboardProps> = ({
   onZoomChange,
   onSelectPiece,
   onSelectEdge,
+  onOpenRaglanPicker,
   onQuickEditDimension,
   onApplyDiff,
   onRejectDiff,
@@ -619,16 +621,23 @@ export const GksArtboard: React.FC<GksArtboardProps> = ({
                   />
                 )}
 
-                {/* Interactive Edge Hit Targets & Selected Edge Highlight */}
+                {/* Interactive Edge Hit Targets, Raglan Badges & Selected Edge Highlight */}
                 {geo.edgeSegments.map((seg) => {
                   const isEdgeSel = isSelected && seg.edge.id === selectedEdgeId;
+                  const isRaglanZone =
+                    seg.edge.function === "narrowing" || seg.edge.raglan_module !== null;
+                  const rm = seg.edge.raglan_module;
+                  const badgeLabel = rm
+                    ? `⟋ ${rm.module_name.slice(0, 14)} · ${rm.width_needles}M`
+                    : "+ M1+ Reglan";
                   return (
                     <g key={seg.edge.id}>
                       <path
                         d={seg.rightPath}
                         fill="none"
-                        stroke={isEdgeSel ? "#EA580C" : "transparent"}
-                        strokeWidth={isEdgeSel ? "3.4" : "10"}
+                        stroke={isEdgeSel ? "#EA580C" : isRaglanZone ? "#F97316" : "transparent"}
+                        strokeWidth={isEdgeSel ? "3.4" : isRaglanZone ? "2.4" : "10"}
+                        strokeDasharray={!isEdgeSel && isRaglanZone ? "5 3" : undefined}
                         strokeLinecap="round"
                         onClick={(e) => {
                           e.stopPropagation();
@@ -638,14 +647,47 @@ export const GksArtboard: React.FC<GksArtboardProps> = ({
                       <path
                         d={seg.leftPath}
                         fill="none"
-                        stroke={isEdgeSel ? "#EA580C" : "transparent"}
-                        strokeWidth={isEdgeSel ? "3.4" : "10"}
+                        stroke={isEdgeSel ? "#EA580C" : isRaglanZone ? "#F97316" : "transparent"}
+                        strokeWidth={isEdgeSel ? "3.4" : isRaglanZone ? "2.4" : "10"}
+                        strokeDasharray={!isEdgeSel && isRaglanZone ? "5 3" : undefined}
                         strokeLinecap="round"
                         onClick={(e) => {
                           e.stopPropagation();
                           onSelectEdge(piece.id, seg.edge.id);
                         }}
                       />
+                      {/* Clickable On-Canvas M1plus Raglan Module Pill */}
+                      {isRaglanZone && (
+                        <g
+                          transform={`translate(${(seg.midX - 4).toFixed(1)}, ${(seg.midY - 2).toFixed(1)})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenRaglanPicker(piece.id, seg.edge.id);
+                          }}
+                          className="cursor-pointer"
+                        >
+                          <rect
+                            x="-56"
+                            y="-10"
+                            width="112"
+                            height="19"
+                            rx="9.5"
+                            fill={isEdgeSel ? "#FFF7ED" : "#FFFFFF"}
+                            stroke={isEdgeSel ? "#EA580C" : "#FDBA74"}
+                            strokeWidth={isEdgeSel ? "1.4" : "1"}
+                          />
+                          <text
+                            x="0"
+                            y="3"
+                            textAnchor="middle"
+                            fill="#9A3412"
+                            fontSize="9.5"
+                            fontWeight="700"
+                          >
+                            {badgeLabel}
+                          </text>
+                        </g>
+                      )}
                     </g>
                   );
                 })}

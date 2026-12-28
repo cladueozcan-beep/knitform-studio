@@ -6,6 +6,7 @@ use stoll_core::math::{
 };
 use stoll_core::model::KnitProject;
 use stoll_core::ollama::{check_ollama_status, run_agent, AgentRequest};
+use stoll_core::raglan_catalog::list_m1plus_raglan_modules;
 use stoll_core::shp_io::{
     export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
 };
@@ -65,6 +66,9 @@ fn main() {
             (&Method::Get, "/api/health") => json_response(200, json!({"ok": true}).to_string()),
             (&Method::Get, "/api/templates") => {
                 json_response(200, serde_json::to_string(&list_templates()).unwrap())
+            }
+            (&Method::Get, "/api/raglan-modules") => {
+                json_response(200, serde_json::to_string(&list_m1plus_raglan_modules()).unwrap())
             }
             (&Method::Get, u) if u.starts_with("/api/template/") => {
                 let id = u.trim_start_matches("/api/template/");

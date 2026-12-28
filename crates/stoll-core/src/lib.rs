@@ -1,6 +1,7 @@
 pub mod math;
 pub mod model;
 pub mod ollama;
+pub mod raglan_catalog;
 pub mod shp_io;
 pub mod templates;
 
@@ -11,6 +12,7 @@ mod tests {
     };
     use super::model::{CurveType, KnitMode, LineFunction};
     use super::ollama::{run_agent, AgentRequest, AgentRole};
+    use super::raglan_catalog::find_raglan_module;
     use super::shp_io::{
         export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
     };
@@ -56,6 +58,31 @@ mod tests {
                 assert_eq!(imported.mode, KnitMode::KnitAndWear);
             }
         }
+    }
+
+    #[test]
+    fn test_shp_raglan_module_mindern_roundtrip() {
+        let mut project = create_template_project("ff_raglan");
+        let mut custom_rm = find_raglan_module("m1_dj_standard")
+            .expect("double jersey M1plus module exists")
+            .to_assignment();
+        custom_rm.width_needles = 10;
+        custom_rm.step_stitches = 2;
+        custom_rm.position = 2;
+        project.pieces[0].edges[1].raglan_module = Some(custom_rm.clone());
+
+        let bytes = export_piece_to_shp_bytes(&project, &project.pieces[0]).unwrap();
+        let imported = import_shp_bytes(&bytes).unwrap();
+        let rm = imported.piece.edges[1]
+            .raglan_module
+            .as_ref()
+            .expect("M1plus [Mindern] raglan module must survive .shp roundtrip");
+        assert_eq!(rm.stoll_guid, custom_rm.stoll_guid);
+        assert_eq!(rm.module_id, "m1_dj_standard");
+        assert_eq!(rm.structure_id, 1);
+        assert_eq!(rm.width_needles, 10);
+        assert_eq!(rm.step_stitches, 2);
+        assert_eq!(rm.position, 2);
     }
 
     #[test]

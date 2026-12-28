@@ -290,3 +290,109 @@ export const PieceThumbIcon: React.FC<{ role: PieceRole; selected?: boolean }> =
     </svg>
   );
 };
+
+/** Schematic Stoll M1plus Raglan ([Mindern]) needle-transfer diagrams */
+export const M1RaglanDiagramIcon: React.FC<{
+  kind: string;
+  active?: boolean;
+  className?: string;
+}> = ({ kind, active, className = "w-9 h-8" }) => {
+  const bg = active ? "#EFF6FF" : "#F8FAFC";
+  const base = "#475569";
+  const blue = "#2563EB";
+  const orange = "#EA580C";
+  const green = "#059669";
+
+  return (
+    <svg viewBox="0 0 56 40" className={className} fill="none">
+      <rect x="1" y="1" width="54" height="38" rx="4" fill={bg} stroke={active ? "#93C5FD" : "#E2E8F0"} />
+      {/* Base needle dots */}
+      {[10, 19, 28, 37, 46].map((x) => (
+        <circle key={x} cx={x} cy="32" r="1.7" fill={base} />
+      ))}
+      {kind === "lr_separate" && (
+        <>
+          <path d="M10 30 L19 16" stroke={blue} strokeWidth="2" />
+          <path d="M15 16 L19 16 L18 20" stroke={blue} strokeWidth="1.6" strokeLinecap="round" />
+          <path d="M46 30 L37 10" stroke={orange} strokeWidth="2" />
+          <path d="M38 14 L37 10 L41 10" stroke={orange} strokeWidth="1.6" strokeLinecap="round" />
+          <line x1="28" y1="7" x2="28" y2="35" stroke="#CBD5E1" strokeDasharray="2 2" />
+        </>
+      )}
+      {kind === "lr_combined" && (
+        <>
+          <path d="M10 30 L26 12" stroke={blue} strokeWidth="2.1" />
+          <path d="M19 30 L33 12" stroke={blue} strokeWidth="2.1" />
+          <path d="M46 30 L30 12" stroke={orange} strokeWidth="2.1" />
+          <circle cx="28" cy="11" r="2.2" fill={blue} />
+        </>
+      )}
+      {kind === "deck_2" && (
+        <>
+          <rect x="9" y="10" width="14" height="5" rx="1.5" fill="#DBEAFE" stroke={blue} strokeWidth="1.4" />
+          <path d="M10 30 L19 16 M19 30 L28 16" stroke={blue} strokeWidth="2.2" />
+          <path d="M24 16 L28 16 L27 20" stroke={blue} strokeWidth="1.7" />
+          <path d="M37 30 V12 M46 30 V12" stroke={base} strokeWidth="1.4" opacity="0.45" />
+        </>
+      )}
+      {kind === "deck_3" && (
+        <>
+          <rect x="8" y="8" width="24" height="5" rx="1.5" fill="#FFEDD5" stroke={orange} strokeWidth="1.4" />
+          <path d="M10 30 L19 15 M19 30 L28 15 M28 30 L37 15" stroke={orange} strokeWidth="2.1" />
+          <path d="M33 15 L37 15 L36 19" stroke={orange} strokeWidth="1.7" />
+        </>
+      )}
+      {kind === "double_jersey" && (
+        <>
+          {[10, 19, 28, 37, 46].map((x) => (
+            <circle key={`t-${x}`} cx={x} cy="9" r="1.7" fill={blue} />
+          ))}
+          <path d="M10 30 L19 10 M19 30 L28 10" stroke={blue} strokeWidth="2" />
+          <path d="M28 9 L37 29" stroke={orange} strokeWidth="1.8" strokeDasharray="2 1.5" />
+        </>
+      )}
+      {kind === "rib_narrow" && (
+        <>
+          {[10, 28, 46].map((x) => (
+            <circle key={`rt-${x}`} cx={x} cy="9" r="1.8" fill={orange} />
+          ))}
+          <path d="M10 30 L28 11 M19 30 L37 17" stroke={blue} strokeWidth="2" />
+          <path d="M28 11 L37 29" stroke={orange} strokeWidth="1.8" />
+        </>
+      )}
+      {kind === "jacquard" && (
+        <>
+          <rect x="8" y="9" width="40" height="7" rx="1.5" fill="#EDE9FE" stroke="#7C3AED" strokeWidth="1.2" />
+          <path d="M10 30 L19 17 M28 30 L37 17" stroke="#7C3AED" strokeWidth="2" />
+          <path d="M19 12 H37" stroke={orange} strokeWidth="1.8" strokeDasharray="3 2" />
+        </>
+      )}
+      {kind === "mg_1x1" && (
+        <>
+          <path d="M10 30 L28 12" stroke={green} strokeWidth="2.2" />
+          <path d="M28 30 L46 12" stroke={green} strokeWidth="2.2" />
+          <circle cx="19" cy="21" r="2" fill="none" stroke="#94A3B8" strokeWidth="1.3" />
+          <circle cx="37" cy="21" r="2" fill="none" stroke="#94A3B8" strokeWidth="1.3" />
+        </>
+      )}
+      {kind === "multistage" && (
+        <>
+          <path d="M10 30 L19 22 L28 15 L37 9" stroke={blue} strokeWidth="2" />
+          <path d="M19 30 L28 22 L37 15" stroke={orange} strokeWidth="1.8" strokeDasharray="2.5 1.5" />
+          <circle cx="19" cy="22" r="2" fill={blue} />
+          <circle cx="28" cy="15" r="2" fill={blue} />
+          <circle cx="37" cy="9" r="2" fill={orange} />
+        </>
+      )}
+      {kind === "kw_tubular" && (
+        <>
+          <ellipse cx="28" cy="12" rx="18" ry="5" fill="#E0F2FE" stroke={blue} strokeWidth="1.5" />
+          <path d="M12 30 L20 15 M44 30 L36 15" stroke={orange} strokeWidth="2.2" />
+          <circle cx="20" cy="15" r="2.2" fill={orange} />
+          <circle cx="36" cy="15" r="2.2" fill={orange} />
+        </>
+      )}
+    </svg>
+  );
+};
+

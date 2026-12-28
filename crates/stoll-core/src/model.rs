@@ -191,6 +191,27 @@ pub struct StepRow {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RaglanAssignment {
+    pub module_id: String,
+    pub stoll_guid: String,
+    pub module_name: String,
+    /// Stoll `[ModuleArt]` structure slot (`0..=12`).
+    pub structure_id: i32,
+    /// Stoll `Breite` (daraltma genişliği, iğne).
+    pub width_needles: u32,
+    /// Stoll `AnzahlMaschen` (tek adımda aktarım iğnesi: 1, 2, 3).
+    pub step_stitches: u32,
+    /// Stoll `MinderPosition` (0=Kenar, 1=İç, 2=Orta).
+    pub position: i32,
+    /// Stoll `FairIsleStatus` (0=Normal Reglan, 1=Çok kademeli Reglan M).
+    pub fair_isle_status: i32,
+    /// Stoll `SofortAusfuehren` (0=Normal, 1=Hemen, 2=Gecikmeli).
+    pub execute_mode: i32,
+    /// Stoll `ModulFarbeVerwenden`.
+    pub use_module_color: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShapeEdge {
     pub id: String,
     pub name: String,
@@ -210,6 +231,9 @@ pub struct ShapeEdge {
     pub narrowing_width: u32,
     /// Edge fade-out / selvedge stitch count.
     pub fade_out_stitches: u32,
+    /// Assigned Stoll M1plus `[Mindern]` raglan module (if this edge is a raglan/narrowing zone).
+    #[serde(default)]
+    pub raglan_module: Option<RaglanAssignment>,
     pub steps: Vec<StepRow>,
 }
 

@@ -7,6 +7,7 @@ use stoll_core::math::{
 };
 use stoll_core::model::{KnitProject, ProductionEstimate, QaIssue, ShapePiece};
 use stoll_core::ollama::{check_ollama_status, run_agent, AgentRequest, AgentResponse, OllamaStatus};
+use stoll_core::raglan_catalog::{list_m1plus_raglan_modules, RaglanModuleDef};
 use stoll_core::shp_io::{
     export_piece_to_csv, export_piece_to_shp_bytes, export_project_to_dxf, import_shp_bytes,
 };
@@ -35,6 +36,11 @@ struct GhostSizePayload {
 #[tauri::command]
 fn cmd_list_templates() -> Vec<TemplateMeta> {
     list_templates()
+}
+
+#[tauri::command]
+fn cmd_list_raglan_modules() -> Vec<RaglanModuleDef> {
+    list_m1plus_raglan_modules()
 }
 
 #[tauri::command]
@@ -158,6 +164,7 @@ fn main() {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             cmd_list_templates,
+            cmd_list_raglan_modules,
             cmd_load_template,
             cmd_recalculate_project,
             cmd_get_ghosts,

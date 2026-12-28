@@ -1,8 +1,9 @@
 use crate::math::recalculate_project;
 use crate::model::{
     CurveType, GaugeDensity, KnitMode, KnitProject, LineFunction, MachineProfile, PieceRole,
-    RibType, ShapeCutType, ShapeEdge, ShapePiece, SizeGradeSpec,
+    RaglanAssignment, RibType, ShapeCutType, ShapeEdge, ShapePiece, SizeGradeSpec,
 };
+use crate::raglan_catalog::{default_ff_raglan_assignment, default_kw_raglan_assignment};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,6 +122,17 @@ fn make_edge(
     intensity: f64,
     function: LineFunction,
 ) -> ShapeEdge {
+    let lower = name.to_lowercase();
+    let raglan_module: Option<RaglanAssignment> = if function == LineFunction::Narrowing {
+        if lower.contains("k&w") || lower.contains("eyer") || lower.contains("kol üst") {
+            Some(default_kw_raglan_assignment(lower.contains("kol")))
+        } else {
+            Some(default_ff_raglan_assignment())
+        }
+    } else {
+        None
+    };
+
     ShapeEdge {
         id: id.into(),
         name: name.into(),
@@ -131,8 +143,9 @@ fn make_edge(
         curve_type,
         curve_intensity: intensity,
         function,
-        narrowing_width: 8,
+        narrowing_width: raglan_module.as_ref().map(|r| r.width_needles).unwrap_or(8),
         fade_out_stitches: 2,
+        raglan_module,
         steps: vec![],
     }
 }

@@ -5,6 +5,7 @@ import {
   KnitProject,
   OllamaStatus,
   ProjectEvalResponse,
+  RaglanModuleDef,
   TemplateMeta,
 } from "../types/knit";
 
@@ -36,6 +37,11 @@ async function httpJson<T>(url: string, init?: RequestInit): Promise<T> {
 export async function listTemplates(): Promise<TemplateMeta[]> {
   if (isTauri()) return tauriInvoke<TemplateMeta[]>("cmd_list_templates");
   return httpJson<TemplateMeta[]>("/api/templates");
+}
+
+export async function listRaglanModules(): Promise<RaglanModuleDef[]> {
+  if (isTauri()) return tauriInvoke<RaglanModuleDef[]>("cmd_list_raglan_modules");
+  return httpJson<RaglanModuleDef[]>("/api/raglan-modules");
 }
 
 export async function loadTemplate(templateId: string): Promise<ProjectEvalResponse> {

@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  CopyCheck,
   Eye,
   EyeOff,
   Loader2,
@@ -18,16 +19,28 @@ import {
   OllamaStatus,
   ProductionEstimate,
   QaIssue,
+  RaglanAssignment,
+  RaglanModuleDef,
   RibType,
   ShapeEdge,
   ShapePiece,
 } from "../types/knit";
-import { CurvePresetIcon, KnittingModuleIcon, PieceThumbIcon } from "./KnitIcons";
+import {
+  CurvePresetIcon,
+  KnittingModuleIcon,
+  M1RaglanDiagramIcon,
+  PieceThumbIcon,
+} from "./KnitIcons";
+
+export type InspectorTab = "curve" | "raglan" | "modules" | "steps";
 
 interface RightInspectorProps {
   project: KnitProject;
   selectedPiece: ShapePiece | null;
   selectedEdge: ShapeEdge | null;
+  raglanModules: RaglanModuleDef[];
+  activeTab: InspectorTab;
+  onTabChange: (t: InspectorTab) => void;
   qaIssues: QaIssue[];
   estimate: ProductionEstimate | null;
   ollamaStatus: OllamaStatus | null;
@@ -39,6 +52,9 @@ interface RightInspectorProps {
   onTogglePieceVisible: (pieceId: string) => void;
   onSelectEdge: (pieceId: string, edgeId: string) => void;
   onUpdateEdge: (pieceId: string, edgeId: string, patch: Partial<ShapeEdge>) => void;
+  onAssignRaglanModule: (pieceId: string, edgeId: string, mod: RaglanModuleDef) => void;
+  onUpdateRaglanParams: (pieceId: string, edgeId: string, patch: Partial<RaglanAssignment>) => void;
+  onApplyRaglanToAll: (assignment: RaglanAssignment) => void;
   onUpdatePieceRib: (pieceId: string, ribType: RibType) => void;
   onRunAgentPrompt: (prompt: string, role?: AgentRole) => void;
 }
@@ -52,10 +68,22 @@ const CURVE_LIST: { type: CurveType; label: string }[] = [
   { type: "tick_tock", label: "Tik-Tak" },
 ];
 
+const STRUCTURE_FILTERS = [
+  { id: "all", label: "Tümü" },
+  { id: "tekplaka", label: "Tek" },
+  { id: "ciftplaka", label: "Çift" },
+  { id: "jakar", label: "Jakar" },
+  { id: "mg", label: "MG" },
+  { id: "kw", label: "k&w" },
+];
+
 export const RightInspector: React.FC<RightInspectorProps> = ({
   project,
   selectedPiece,
   selectedEdge,
+  raglanModules,
+  activeTab,
+  onTabChange,
   qaIssues,
   estimate,
   ollamaStatus,
@@ -67,10 +95,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
   onTogglePieceVisible,
   onSelectEdge,
   onUpdateEdge,
+  onAssignRaglanModule,
+  onUpdateRaglanParams,
+  onApplyRaglanToAll,
   onUpdatePieceRib,
   onRunAgentPrompt,
 }) => {
-  const [detailTab, setDetailTab] = useState<"curve" | "modules" | "steps">("curve");
+  const [structFilter, setStructFilter] = useState<string>("all");
   const [promptText, setPromptText] = useState("");
 
   const submitPrompt = (e: React.FormEvent) => {
@@ -104,12 +135,16 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
     return pts.map(([x, y], idx) => `${idx === 0 ? "M" : "L"} ${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
   })();
 
+  const filteredRaglanModules = raglanModules.filter((m) =>
+    structFilter === "all" ? true : m.structure_group === structFilter
+  );
+
   const errorCount = qaIssues.filter((q) => q.severity === "error").length;
   const warnCount = qaIssues.filter((q) => q.severity === "warning").length;
 
   return (
-    <aside className="w-[276px] flex-none h-full bg-[#F7F8FA] border-l border-[#D5D9E0] flex flex-col overflow-hidden">
-      {/* 1. PARÇALAR (Visual Silhouette Thumbnails — Photoshop Layers Style) */}
+    <aside className="w-[288px] flex-none h-full bg-[#F7F8FA] border-l border-[#D5D9E0] flex flex-col overflow-hidden">
+      {/* 1. PARÇALAR (Visual Silhouette Thumbnails) */}
       <div className="p-2.5 border-b border-[#D5D9E0]">
         <div className="flex items-center justify-between mb-1.5">
           <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
@@ -119,7 +154,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
             {project.active_size}
           </span>
         </div>
-        <div className="grid grid-cols-2 gap-1.5 max-h-[152px] overflow-y-auto pr-0.5">
+        <div className="grid grid-cols-2 gap-1.5 max-h-[144px] overflow-y-auto pr-0.5">
           {project.pieces.map((p) => {
             const active = selectedPiece?.id === p.id;
             return (
@@ -152,20 +187,25 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
       </div>
 
-      {/* 2. ÇİZGİ DETAYI / ÖRGÜ MODÜLLERİ / BASAMAKLAR (Visual-First Tabs) */}
+      {/* 2. ÇİZGİ / M1+ REGLAN / MODÜLLER / BASAMAK */}
       <div className="p-2.5 border-b border-[#D5D9E0] flex-1 flex flex-col min-h-0 overflow-hidden">
-        <div className="flex items-center gap-1 bg-[#EAECEF] p-0.5 rounded-md mb-2">
-          {[
-            { id: "curve", label: "Çizgi" },
-            { id: "modules", label: "Modüller" },
-            { id: "steps", label: "Basamak" },
-          ].map((t) => (
+        <div className="flex items-center gap-0.5 bg-[#EAECEF] p-0.5 rounded-md mb-2">
+          {(
+            [
+              { id: "curve", label: "Çizgi" },
+              { id: "raglan", label: "M1+ Reglan" },
+              { id: "modules", label: "Modül" },
+              { id: "steps", label: "Adım" },
+            ] as const
+          ).map((t) => (
             <button
               key={t.id}
-              onClick={() => setDetailTab(t.id as "curve" | "modules" | "steps")}
-              className={`flex-1 py-1 text-[10.5px] font-semibold rounded cursor-pointer transition ${
-                detailTab === t.id
-                  ? "bg-white text-blue-700 shadow-2xs"
+              onClick={() => onTabChange(t.id)}
+              className={`flex-1 py-1 text-[10px] font-bold rounded cursor-pointer transition ${
+                activeTab === t.id
+                  ? t.id === "raglan"
+                    ? "bg-orange-500 text-white shadow-2xs"
+                    : "bg-white text-blue-700 shadow-2xs"
                   : "text-slate-600 hover:text-slate-900"
               }`}
             >
@@ -179,16 +219,18 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           <div className="flex items-center gap-1 flex-wrap mb-2">
             {selectedPiece.edges.map((ed) => {
               const act = selectedEdge?.id === ed.id;
+              const hasRaglan = ed.raglan_module !== null;
               return (
                 <button
                   key={ed.id}
                   onClick={() => onSelectEdge(selectedPiece.id, ed.id)}
-                  className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition ${
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium border cursor-pointer transition flex items-center gap-1 ${
                     act
                       ? "bg-orange-50 border-orange-400 text-orange-800"
                       : "bg-white border-slate-200 text-slate-600 hover:border-slate-400"
                   }`}
                 >
+                  {hasRaglan && <span className="w-1.5 h-1.5 rounded-full bg-orange-500" />}
                   {ed.name}
                 </button>
               );
@@ -196,10 +238,10 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         )}
 
-        {detailTab === "curve" && selectedPiece && selectedEdge && (
+        {/* TAB 1: ÇİZGİ / KAVİS */}
+        {activeTab === "curve" && selectedPiece && selectedEdge && (
           <div className="flex flex-col gap-2 overflow-y-auto">
             <div className="flex gap-2">
-              {/* Zoomed Mini Stitch-Step Curve Box (GKS Detail View) */}
               <div className="w-[112px] h-[90px] flex-none bg-white border border-[#D5D9E0] rounded-md relative overflow-hidden">
                 <svg viewBox="0 0 112 90" className="w-full h-full">
                   <path
@@ -216,7 +258,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 </span>
               </div>
 
-              {/* 2x3 Visual Curve Preset Icon Buttons */}
               <div className="grid grid-cols-2 gap-1 flex-1">
                 {CURVE_LIST.map((c) => {
                   const act = selectedEdge.curve_type === c.type;
@@ -240,7 +281,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
               </div>
             </div>
 
-            {/* Compact Numeric Sliders (Kavis Şiddeti + dx/dy) */}
             <div className="bg-white border border-[#DCE1E8] rounded-md p-2 space-y-1.5">
               <div className="flex items-center justify-between text-[10px]">
                 <span className="text-slate-500 font-medium">Kavis Şiddeti</span>
@@ -296,8 +336,144 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         )}
 
-        {/* Schematic Stoll Knitting Module Icons (Zero-Prose Visual Tiles!) */}
-        {detailTab === "modules" && selectedPiece && (
+        {/* TAB 2: M1plus REGLAN MODÜL SEÇİCİ ([Mindern] + [ModuleArt]) */}
+        {activeTab === "raglan" && selectedPiece && selectedEdge && (
+          <div className="flex flex-col gap-1.5 flex-1 min-h-0 overflow-hidden">
+            {/* Knitting Structure Filter Pills */}
+            <div className="flex items-center gap-0.5 flex-wrap">
+              {STRUCTURE_FILTERS.map((f) => (
+                <button
+                  key={f.id}
+                  onClick={() => setStructFilter(f.id)}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold cursor-pointer transition ${
+                    structFilter === f.id
+                      ? "bg-slate-800 text-white"
+                      : "bg-white border border-slate-200 text-slate-600 hover:border-slate-400"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Visual 2-Column M1plus Raglan Transfer Diagram Grid */}
+            <div className="grid grid-cols-2 gap-1.5 overflow-y-auto flex-1 pr-0.5">
+              {filteredRaglanModules.map((mod) => {
+                const isAssigned = selectedEdge.raglan_module?.module_id === mod.id;
+                return (
+                  <button
+                    key={mod.id}
+                    onClick={() => onAssignRaglanModule(selectedPiece.id, selectedEdge.id, mod)}
+                    title={`${mod.m1_name}\nGUID: ${mod.stoll_guid}\nSlot: [ModuleArt] = ${mod.structure_id}`}
+                    className={`flex flex-col items-center p-1.5 rounded-md border cursor-pointer transition text-center ${
+                      isAssigned
+                        ? "bg-orange-50 border-orange-500 ring-1 ring-orange-200"
+                        : "bg-white border-[#DCE1E8] hover:border-blue-400"
+                    }`}
+                  >
+                    <M1RaglanDiagramIcon kind={mod.diagram_kind} active={isAssigned} className="w-12 h-8" />
+                    <span className="text-[9.5px] font-bold text-slate-800 leading-tight mt-0.5 line-clamp-1">
+                      {mod.name_tr}
+                    </span>
+                    <span className="text-[8.5px] font-mono text-slate-500">
+                      {mod.is_kw ? "k&w" : mod.is_multistage ? "M-Kademe" : `Slot ${mod.structure_id}`} · {mod.default_width_needles}M
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Active Raglan [Mindern] Parameter Bar */}
+            {selectedEdge.raglan_module && (
+              <div className="bg-white border border-orange-200 rounded-md p-1.5 space-y-1.5 flex-none">
+                {/* Breite (Width in needles) */}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9.5px] font-bold text-slate-500">Genişlik</span>
+                  <div className="flex items-center gap-0.5">
+                    {[4, 6, 8, 10, 12].map((w) => (
+                      <button
+                        key={w}
+                        onClick={() =>
+                          onUpdateRaglanParams(selectedPiece.id, selectedEdge.id, {
+                            width_needles: w,
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer ${
+                          selectedEdge.raglan_module?.width_needles === w
+                            ? "bg-orange-500 text-white"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {w}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* AnzahlMaschen + MinderPosition */}
+                <div className="flex items-center justify-between gap-1">
+                  <div className="flex items-center gap-0.5">
+                    <span className="text-[9.5px] font-bold text-slate-500 mr-0.5">Adım</span>
+                    {[1, 2, 3].map((st) => (
+                      <button
+                        key={st}
+                        onClick={() =>
+                          onUpdateRaglanParams(selectedPiece.id, selectedEdge.id, {
+                            step_stitches: st,
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono font-bold cursor-pointer ${
+                          selectedEdge.raglan_module?.step_stitches === st
+                            ? "bg-blue-600 text-white"
+                            : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-0.5">
+                    {[
+                      { id: 0, l: "Dış" },
+                      { id: 1, l: "İç" },
+                      { id: 2, l: "Orta" },
+                    ].map((pos) => (
+                      <button
+                        key={pos.id}
+                        onClick={() =>
+                          onUpdateRaglanParams(selectedPiece.id, selectedEdge.id, {
+                            position: pos.id,
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold cursor-pointer ${
+                          selectedEdge.raglan_module?.position === pos.id
+                            ? "bg-slate-800 text-white"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                        }`}
+                      >
+                        {pos.l}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 1-Click Sync Across Front + Back + Sleeve Raglan Edges */}
+                <button
+                  onClick={() =>
+                    selectedEdge.raglan_module && onApplyRaglanToAll(selectedEdge.raglan_module)
+                  }
+                  className="w-full py-1 rounded bg-orange-50 hover:bg-orange-100 border border-orange-300 text-orange-800 text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition"
+                >
+                  <CopyCheck className="w-3.5 h-3.5" /> Tüm Reglan Alanlarına Uygula
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 3: ÖRGÜ MODÜLLERİ */}
+        {activeTab === "modules" && selectedPiece && (
           <div className="grid grid-cols-2 gap-1.5 overflow-y-auto pr-0.5">
             {(
               [
@@ -316,7 +492,9 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                 {
                   kind: "narrow1",
                   label: "1'li Daraltma",
-                  active: selectedEdge?.function === "narrowing" && selectedEdge.curve_type !== "double_raglan",
+                  active:
+                    selectedEdge?.function === "narrowing" &&
+                    selectedEdge.curve_type !== "double_raglan",
                   onClick: () =>
                     selectedEdge &&
                     onUpdateEdge(selectedPiece.id, selectedEdge.id, {
@@ -373,8 +551,8 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         )}
 
-        {/* Compact Stoll Step Table */}
-        {detailTab === "steps" && selectedEdge && (
+        {/* TAB 4: BASAMAK TABLOSU */}
+        {activeTab === "steps" && selectedEdge && (
           <div className="bg-white border border-[#DCE1E8] rounded-md overflow-auto flex-1">
             <table className="w-full text-[10px] font-mono">
               <thead className="bg-[#F1F5F9] text-slate-500 sticky top-0">
@@ -402,7 +580,13 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
                     </td>
                     <td className="py-1 px-1.5 text-right text-slate-700">{s.rows}</td>
                     <td className="py-1 px-1.5 text-right text-slate-500">
-                      {s.bind_off > 0 ? "Kapama" : s.function === "narrowing" ? "Daralt" : s.function === "widening" ? "Artır" : "Düz"}
+                      {s.bind_off > 0
+                        ? "Kapama"
+                        : s.function === "narrowing"
+                        ? "Reglan"
+                        : s.function === "widening"
+                        ? "Artır"
+                        : "Düz"}
                     </td>
                   </tr>
                 ))}
@@ -455,7 +639,7 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
         </div>
       </div>
 
-      {/* 4. KOMPAKT OLLAMA AJAN ŞERİDİ (Visual Shortcut Chips + 1-Line Prompt) */}
+      {/* 4. KOMPAKT OLLAMA AJAN ŞERİDİ */}
       <div className="p-2.5 bg-[#F7F8FA]">
         <div className="flex items-center justify-between mb-1.5">
           <div className="flex items-center gap-1.5">
@@ -484,7 +668,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           )}
         </div>
 
-        {/* 4 Compact Quick-Action Agent Chips */}
         <div className="grid grid-cols-2 gap-1 mb-2">
           <button
             disabled={agentBusy}
@@ -516,7 +699,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </button>
         </div>
 
-        {/* Single-Line Concise Agent Feedback */}
         {lastAgentReply && (
           <div className="mb-1.5 px-2 py-1.5 rounded bg-white border border-emerald-200 text-[10px] text-slate-700 leading-snug max-h-16 overflow-y-auto">
             <span className="font-bold text-emerald-700">{lastAgentReply.agent_label}: </span>
@@ -524,7 +706,6 @@ export const RightInspector: React.FC<RightInspectorProps> = ({
           </div>
         )}
 
-        {/* Single-Line Natural Language Command Bar */}
         <form onSubmit={submitPrompt} className="flex items-center gap-1">
           <input
             type="text"

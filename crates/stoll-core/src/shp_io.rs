@@ -4,9 +4,10 @@ use uuid::Uuid;
 
 use crate::math::{piece_max_needles, piece_total_rows, recalculate_piece};
 use crate::model::{
-    CurveType, GaugeDensity, KnitMode, KnitProject, LineFunction, PieceRole, RibType, ShapeCutType,
-    ShapeEdge, ShapePiece,
+    CurveType, GaugeDensity, KnitMode, KnitProject, LineFunction, PieceRole, RaglanAssignment,
+    RibType, ShapeCutType, ShapeEdge, ShapePiece,
 };
+use crate::raglan_catalog::find_raglan_module;
 
 const CRLF: &str = "\r\n";
 
@@ -195,6 +196,35 @@ pub fn serialize_piece_to_form_text(project: &KnitProject, piece: &ShapePiece) -
                 "KurvenForm",
                 &edge.curve_type.to_stoll_kurven_form().to_string(),
             );
+
+            // Emit real Stoll M1plus [Mindern] + [ModuleArt] (SHX 0.36 compliant) when a raglan module is assigned
+            if let Some(ref rm) = edge.raglan_module {
+                push_kv(out, "DefaultMindern", "Nein");
+                out.push_str("[Mindern]");
+                out.push_str(CRLF);
+                push_kv(out, "FuerAlleStrickarten", "0");
+                push_kv(out, "SofortAusfuehren", &rm.execute_mode.to_string());
+                push_kv(out, "AnzahlMaschen", &rm.step_stitches.to_string());
+                push_kv(
+                    out,
+                    "ModulFarbeVerwenden",
+                    if rm.use_module_color { "Ja" } else { "Nein" },
+                );
+                out.push_str(&format!("[ModuleArt] = {}", rm.structure_id));
+                out.push_str(CRLF);
+                push_kv(out, "ID", &rm.stoll_guid);
+                push_kv(out, "Breite", &rm.width_needles.to_string());
+                push_kv(out, "AbkettelGrenze", "0");
+                push_kv(out, "MinderPosition", &rm.position.to_string());
+                push_kv(out, "FairIsleStatus", &rm.fair_isle_status.to_string());
+                push_kv(out, "FillGuid", "{00000000-0000-0000-0000-000000000000}");
+                push_kv(out, "BorderOptGuid", "{00000000-0000-0000-0000-000000000000}");
+                push_kv(out, "BorderWidthLeft", "0");
+                push_kv(out, "BorderWidthRight", "0");
+                push_kv(out, "BorderWidthUp", "0");
+                push_kv(out, "BorderWidthDown", "0");
+            }
+
             idx += 1;
         }
     };
@@ -417,19 +447,39 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
     let mut in_left_lines = false;
 
     let mut edges: Vec<ShapeEdge> = Vec::new();
-    let mut active_kante: Option<(String, f64, f64, i32, u32, LineFunction, i32)> = None;
+    let mut active_kante: Option<(
+        String,
+        f64,
+        f64,
+        i32,
+        u32,
+        LineFunction,
+        i32,
+        Option<RaglanAssignment>,
+    )> = None;
+    let mut in_mindern = false;
+    let mut in_mindern_mod = false;
     let mut rib_height_cm = 0.0_f64;
     let mut neckline_width_cm = 0.0_f64;
     let mut neckline_depth_cm = 0.0_f64;
 
-    let flush_kante = |kante_opt: &mut Option<(String, f64, f64, i32, u32, LineFunction, i32)>,
+    let flush_kante = |kante_opt: &mut Option<(
+                           String,
+                           f64,
+                           f64,
+                           i32,
+                           u32,
+                           LineFunction,
+                           i32,
+                           Option<RaglanAssignment>,
+                       )>,
                        edges: &mut Vec<ShapeEdge>,
                        rib_h: &mut f64,
                        elem_art: i32,
                        neck_w: &mut f64,
                        neck_d: &mut f64,
                        dens: &GaugeDensity| {
-        if let Some((cname, w_mm, h_mm, st, rows, func, kform)) = kante_opt.take() {
+        if let Some((cname, w_mm, h_mm, st, rows, func, kform, mut raglan_mod)) = kante_opt.take() {
             if elem_art == 2 {
                 *neck_w = (w_mm / 10.0) * 2.0;
                 *neck_d = h_mm / 10.0;
@@ -442,6 +492,14 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                     (rows as f64) / (dens.rows_per_10cm / 10.0).max(0.1)
                 };
                 return;
+            }
+            if let Some(ref mut rm) = raglan_mod {
+                if let Some(def) = find_raglan_module(&rm.stoll_guid) {
+                    rm.module_id = def.id;
+                    rm.module_name = def.name_tr;
+                } else if rm.module_name.is_empty() {
+                    rm.module_name = "Özel M1plus Modülü".into();
+                }
             }
             let dx_cm = if w_mm.abs() > 0.01 {
                 w_mm / 10.0
@@ -459,6 +517,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 3 => CurveType::SCurve,
                 _ => CurveType::Straight,
             };
+            let narrowing_width = raglan_mod.as_ref().map(|r| r.width_needles).unwrap_or(6);
             let idx = edges.len() + 1;
             edges.push(ShapeEdge {
                 id: format!("edge-{}", idx),
@@ -474,8 +533,9 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                 curve_type,
                 curve_intensity: 0.45,
                 function: func,
-                narrowing_width: 6,
+                narrowing_width,
                 fade_out_stitches: 2,
+                raglan_module: raglan_mod,
                 steps: vec![],
             });
         }
@@ -487,6 +547,57 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
             continue;
         }
         if line.starts_with('[') {
+            // Child sections of [Kante] do NOT flush active_kante
+            if line.starts_with("[Mindern]") {
+                in_mindern = true;
+                in_mindern_mod = false;
+                if let Some(ref mut k) = active_kante {
+                    if k.7.is_none() {
+                        k.7 = Some(RaglanAssignment {
+                            module_id: "custom_m1".into(),
+                            stoll_guid: "{00000000-0000-0000-0000-000000000000}".into(),
+                            module_name: String::new(),
+                            structure_id: 0,
+                            width_needles: 8,
+                            step_stitches: 1,
+                            position: 1,
+                            fair_isle_status: 0,
+                            execute_mode: 0,
+                            use_module_color: true,
+                        });
+                    }
+                }
+                current_section = line.to_string();
+                continue;
+            }
+            if line.starts_with("[ModuleArt]") && in_mindern {
+                in_mindern_mod = true;
+                if let Some((_, rhs)) = line.split_once('=') {
+                    if let Ok(sid) = rhs.trim().parse::<i32>() {
+                        if let Some(ref mut k) = active_kante {
+                            if let Some(ref mut rm) = k.7 {
+                                rm.structure_id = sid;
+                            }
+                        }
+                    }
+                }
+                current_section = line.to_string();
+                continue;
+            }
+            if line.starts_with("[Ausblenden]")
+                || line.starts_with("[Zunehmen]")
+                || line.starts_with("[Abketteln]")
+                || line.starts_with("[Kurve]")
+                || line.starts_with("[ModuleArt]")
+            {
+                in_mindern = false;
+                in_mindern_mod = false;
+                current_section = line.to_string();
+                continue;
+            }
+
+            in_mindern = false;
+            in_mindern_mod = false;
             flush_kante(
                 &mut active_kante,
                 &mut edges,
@@ -505,7 +616,7 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
             {
                 in_left_lines = false;
             } else if line.starts_with("[Kante]") && in_left_lines {
-                active_kante = Some((String::new(), 0.0, 0.0, 0, 0, LineFunction::None, 0));
+                active_kante = Some((String::new(), 0.0, 0.0, 0, 0, LineFunction::None, 0, None));
             }
             continue;
         }
@@ -567,40 +678,87 @@ pub fn import_shp_bytes(bytes: &[u8]) -> Result<ImportedShpResult, ShpError> {
                     }
                     _ => {}
                 }
+            } else if in_mindern_mod {
+                if let Some(ref mut kante) = active_kante {
+                    if let Some(ref mut rm) = kante.7 {
+                        match key {
+                            "ID" => rm.stoll_guid = val.to_string(),
+                            "Breite" => {
+                                if let Ok(v) = val.parse::<u32>() {
+                                    rm.width_needles = v;
+                                }
+                            }
+                            "MinderPosition" => {
+                                if let Ok(v) = val.parse::<i32>() {
+                                    rm.position = v;
+                                }
+                            }
+                            "FairIsleStatus" => {
+                                if let Ok(v) = val.parse::<i32>() {
+                                    rm.fair_isle_status = v;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else if in_mindern {
+                if let Some(ref mut kante) = active_kante {
+                    if let Some(ref mut rm) = kante.7 {
+                        match key {
+                            "SofortAusfuehren" => {
+                                if let Ok(v) = val.parse::<i32>() {
+                                    rm.execute_mode = v;
+                                }
+                            }
+                            "AnzahlMaschen" => {
+                                if let Ok(v) = val.parse::<u32>() {
+                                    rm.step_stitches = v;
+                                }
+                            }
+                            "ModulFarbeVerwenden" => {
+                                rm.use_module_color = val == "1" || val.eq_ignore_ascii_case("ja");
+                            }
+                            _ => {}
+                        }
+                    }
+                }
             } else if let Some(ref mut kante) = active_kante {
-                match key {
-                    "Kommentar" => kante.0 = val.to_string(),
-                    "Breite" => {
-                        if let Ok(v) = val.parse::<f64>() {
-                            kante.1 = v;
+                if current_section.starts_with("[Kante]") {
+                    match key {
+                        "Kommentar" => kante.0 = val.to_string(),
+                        "Breite" => {
+                            if let Ok(v) = val.parse::<f64>() {
+                                kante.1 = v;
+                            }
                         }
-                    }
-                    "Höhe" | "Hhe" => {
-                        if let Ok(v) = val.parse::<f64>() {
-                            kante.2 = v;
+                        "Höhe" | "Hhe" => {
+                            if let Ok(v) = val.parse::<f64>() {
+                                kante.2 = v;
+                            }
                         }
-                    }
-                    "NadelZahl" => {
-                        if let Ok(v) = val.parse::<i32>() {
-                            kante.3 = v;
+                        "NadelZahl" => {
+                            if let Ok(v) = val.parse::<i32>() {
+                                kante.3 = v;
+                            }
                         }
-                    }
-                    "Reihen" => {
-                        if let Ok(v) = val.parse::<u32>() {
-                            kante.4 = v;
+                        "Reihen" => {
+                            if let Ok(v) = val.parse::<u32>() {
+                                kante.4 = v;
+                            }
                         }
-                    }
-                    "Funktion" => {
-                        if let Ok(id) = val.parse::<i32>() {
-                            kante.5 = LineFunction::from_stoll_id(id);
+                        "Funktion" => {
+                            if let Ok(id) = val.parse::<i32>() {
+                                kante.5 = LineFunction::from_stoll_id(id);
+                            }
                         }
-                    }
-                    "KurvenForm" => {
-                        if let Ok(v) = val.parse::<i32>() {
-                            kante.6 = v;
+                        "KurvenForm" => {
+                            if let Ok(v) = val.parse::<i32>() {
+                                kante.6 = v;
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }

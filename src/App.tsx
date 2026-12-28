@@ -29,6 +29,8 @@ import {
   OllamaStatus,
   ProductionEstimate,
   QaIssue,
+  RaglanAssignment,
+  RaglanModuleDef,
   RibType,
   ShapeEdge,
   TemplateMeta,
@@ -40,13 +42,14 @@ import {
   exportShpFile,
   fetchGhosts,
   importShpBase64,
+  listRaglanModules,
   listTemplates,
   loadTemplate,
   recalculateProject,
   runAgent,
 } from "./lib/api";
 import { GksArtboard } from "./components/GksArtboard";
-import { RightInspector } from "./components/RightInspector";
+import { InspectorTab, RightInspector } from "./components/RightInspector";
 import { TemplateSilhouetteIcon } from "./components/KnitIcons";
 
 const PHOTOSHOP_TOOLS: { id: ActiveTool; label: string; icon: React.ReactNode }[] = [
@@ -63,6 +66,8 @@ const PHOTOSHOP_TOOLS: { id: ActiveTool; label: string; icon: React.ReactNode }[
 
 export default function App() {
   const [templates, setTemplates] = useState<TemplateMeta[]>([]);
+  const [raglanModules, setRaglanModules] = useState<RaglanModuleDef[]>([]);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("raglan");
   const [showTemplates, setShowTemplates] = useState(true);
   const [project, setProject] = useState<KnitProject | null>(null);
   const [history, setHistory] = useState<KnitProject[]>([]);
@@ -93,12 +98,15 @@ export default function App() {
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3400);
   }, []);
 
-  // Initial load: templates, default FF crewneck project, and Ollama probe
+  // Initial load: templates, M1plus raglan modules, default FF project, and Ollama probe
   useEffect(() => {
     listTemplates()
       .then(setTemplates)
       .catch(() => {});
-    loadTemplate("ff_crewneck")
+    listRaglanModules()
+      .then(setRaglanModules)
+      .catch(() => {});
+    loadTemplate("ff_raglan")
       .then((res) => {
         setProject(res.project);
         setQaIssues(res.qa_issues);
@@ -254,6 +262,96 @@ export default function App() {
       ...project,
       pieces: project.pieces.map((p) => (p.id === pieceId ? { ...p, rib_type: ribType } : p)),
     });
+  };
+
+  const handleAssignRaglanModule = (pieceId: string, edgeId: string, mod: RaglanModuleDef) => {
+    if (!project) return;
+    const assignment: RaglanAssignment = {
+      module_id: mod.id,
+      stoll_guid: mod.stoll_guid,
+      module_name: mod.name_tr,
+      structure_id: mod.structure_id,
+      width_needles: mod.default_width_needles,
+      step_stitches: mod.default_step_stitches,
+      position: mod.default_position,
+      fair_isle_status: mod.is_multistage ? 1 : 0,
+      execute_mode: 0,
+      use_module_color: true,
+    };
+    const next: KnitProject = {
+      ...project,
+      pieces: project.pieces.map((p) =>
+        p.id === pieceId
+          ? {
+              ...p,
+              edges: p.edges.map((ed) =>
+                ed.id === edgeId
+                  ? {
+                      ...ed,
+                      function: "narrowing",
+                      narrowing_width: assignment.width_needles,
+                      raglan_module: assignment,
+                    }
+                  : ed
+              ),
+            }
+          : p
+      ),
+    };
+    commitProject(next);
+    showToast(`M1plus Reglan atandı: ${mod.name_tr} (${mod.default_width_needles}M)`);
+  };
+
+  const handleUpdateRaglanParams = (
+    pieceId: string,
+    edgeId: string,
+    patch: Partial<RaglanAssignment>
+  ) => {
+    if (!project) return;
+    const next: KnitProject = {
+      ...project,
+      pieces: project.pieces.map((p) =>
+        p.id === pieceId
+          ? {
+              ...p,
+              edges: p.edges.map((ed) =>
+                ed.id === edgeId && ed.raglan_module
+                  ? {
+                      ...ed,
+                      narrowing_width: patch.width_needles ?? ed.raglan_module.width_needles,
+                      raglan_module: { ...ed.raglan_module, ...patch },
+                    }
+                  : ed
+              ),
+            }
+          : p
+      ),
+    };
+    commitProject(next);
+  };
+
+  const handleApplyRaglanToAll = (assignment: RaglanAssignment) => {
+    if (!project) return;
+    let count = 0;
+    const next: KnitProject = {
+      ...project,
+      pieces: project.pieces.map((p) => ({
+        ...p,
+        edges: p.edges.map((ed) => {
+          if (ed.function === "narrowing" || ed.raglan_module !== null) {
+            count += 1;
+            return {
+              ...ed,
+              narrowing_width: assignment.width_needles,
+              raglan_module: { ...assignment },
+            };
+          }
+          return ed;
+        }),
+      })),
+    };
+    commitProject(next);
+    showToast(`${assignment.module_name} (${assignment.width_needles}M) ${count} reglan alanına eşitlendi`);
   };
 
   const handleRunAgentPrompt = async (prompt: string, role?: AgentRole) => {
@@ -659,6 +757,11 @@ export default function App() {
             setSelectedPieceId(pid);
             setSelectedEdgeId(eid);
           }}
+          onOpenRaglanPicker={(pid, eid) => {
+            setSelectedPieceId(pid);
+            setSelectedEdgeId(eid);
+            setInspectorTab("raglan");
+          }}
           onQuickEditDimension={handleQuickEditDimension}
           onApplyDiff={() => {
             if (proposedProject) {
@@ -678,6 +781,9 @@ export default function App() {
           project={project}
           selectedPiece={selectedPiece}
           selectedEdge={selectedEdge}
+          raglanModules={raglanModules}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
           qaIssues={qaIssues}
           estimate={estimate}
           ollamaStatus={ollamaStatus}
@@ -696,6 +802,9 @@ export default function App() {
             setSelectedEdgeId(eid);
           }}
           onUpdateEdge={handleUpdateEdge}
+          onAssignRaglanModule={handleAssignRaglanModule}
+          onUpdateRaglanParams={handleUpdateRaglanParams}
+          onApplyRaglanToAll={handleApplyRaglanToAll}
           onUpdatePieceRib={handleUpdatePieceRib}
           onRunAgentPrompt={handleRunAgentPrompt}
         />

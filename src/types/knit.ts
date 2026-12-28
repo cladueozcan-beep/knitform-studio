@@ -51,6 +51,35 @@ export interface StepRow {
   function: LineFunction;
 }
 
+export interface RaglanAssignment {
+  module_id: string;
+  stoll_guid: string;
+  module_name: string;
+  structure_id: number;
+  width_needles: number;
+  step_stitches: number;
+  position: number;
+  fair_isle_status: number;
+  execute_mode: number;
+  use_module_color: boolean;
+}
+
+export interface RaglanModuleDef {
+  id: string;
+  stoll_guid: string;
+  name_tr: string;
+  m1_name: string;
+  structure_id: number;
+  structure_group: string;
+  structure_label: string;
+  is_multistage: boolean;
+  is_kw: boolean;
+  default_width_needles: number;
+  default_step_stitches: number;
+  default_position: number;
+  diagram_kind: string;
+}
+
 export interface ShapeEdge {
   id: string;
   name: string;
@@ -63,6 +92,7 @@ export interface ShapeEdge {
   function: LineFunction;
   narrowing_width: number;
   fade_out_stitches: number;
+  raglan_module: RaglanAssignment | null;
   steps: StepRow[];
 }
 
