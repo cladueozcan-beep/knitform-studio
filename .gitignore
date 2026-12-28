@@ -1,0 +1,14 @@
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+
+# Rust / Tauri build artifacts
+target/
+src-tauri/target/
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
